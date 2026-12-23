@@ -6,7 +6,7 @@
 use crate::link::{self, Ask, Status};
 use crate::draw::{self, colour, rect, Canvas, Fill, Rgb};
 use crate::look::{self, Corners, Look};
-use crate::pages::{self, Of, View, HOME, LOG};
+use crate::pages::{self, Of, View, HOME};
 use crate::win::{self, wide};
 use crate::settings::{self, ROWS, TABS};
 use crate::{details, keep, mine, keys, overlay, update};
@@ -119,10 +119,9 @@ enum Page {
 }
 use Page::*;
 /// Its number, what it says, on which pages, where
-const BUTTONS: [(usize, &str, &[Page], [i32; 4]); 10] = [
+const BUTTONS: [(usize, &str, &[Page], [i32; 4]); 9] = [
     (SETTINGS, "Open the site", &[Code], [14, 184, 171, 34]),
     (COPY, "Copy the code", &[Code], [195, 184, 171, 34]),
-    (SENDS, "Send data", &[List], [20, 104, 340, 36]), // only on the log,
     (SITE, "Open Vidyagaems", &[Home], [195, 444, 171, 34]),
     (OVERLAY_OPEN, "", &[Home], [14, 444, 171, 34]), // or hide it
     (CHECK, "", &[Code], [14, 270, 352, 28]), // update.rs says what
@@ -518,7 +517,6 @@ unsafe fn update(hwnd: HWND) {
             SetWindowTextW(h, wide(overlay_says()).as_ptr());
         }
         let here = pages.contains(&page) && (id != CHECK || page != Settings || tab().0 != settings::DATA);
-        let here = here && (id != SENDS || PAGE_ON.get() == LOG);
         visible(h, here && (![SETTINGS, COPY].contains(&id) || !code.is_empty()));
     }
     for h in tabs {
@@ -633,9 +631,6 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
     c.round(at(14, 58, 352, 32), px(look.ctl()) as f32, Fill { colour: look.text, top: 0.07, low: 0.07 });
     if page == Home {
         return pages::home(c, look, px, fonts);
-    }
-    if PAGE_ON.get() == LOG {
-        look.card(c, at(14, 100, 352, 44), px);
     }
     view(|v| v.paint(c, look, px, fonts));
 }
