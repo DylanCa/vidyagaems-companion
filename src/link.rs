@@ -8,9 +8,11 @@
 //   set     is "send data" on                               names   the names of games we sent the numbers of, for our window
 //   overlay is it open; "I finished the game", done, skip   overlay what the overlay shows, only text; close it (overlay.rs)
 //   bye     unpaired here                                   icon    a small picture for it
-// The site can't change anything here: the settings are only in our window and menu (tray.rs).
+//                                                               look    the colours of our window, as picked on the site (look.rs)
+// The site can't change anything else here: the settings are only in our window and menu (tray.rs).
 // While "send data" is off, or when Steam is signed in to another account than the paired one, the site is only told that Steam isn't running.
 use crate::keep;
+use crate::look;
 use crate::overlay;
 use crate::sent;
 use crate::steam::{Achievements, Steam};
@@ -211,6 +213,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
                 overlay::connected(true);
             }
             Some("overlay" | "icon") if mine.is_some() => overlay::hear(&m),
+            Some("look") if mine.is_some() => look::hear(&m),
             Some("unpaired") => return End::Unpaired,
             Some("names") => sent::with(|s| {
                 for (app, name) in m["names"].as_object().into_iter().flatten().take(200) {
