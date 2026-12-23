@@ -1,5 +1,5 @@
 // What is kept on this PC, in %APPDATA%\Vidyagaems Helper: "look", the look of our window as the site sent it, "overlay", where the overlay was left and its settings, "keys", its shortcuts, "paused" and "no-updates", empty files, only while sending data or
-// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "no-recap", "opens", settings, "me", the SteamID this PC is paired with, and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
+// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "no-recap", "opens", settings, "me", the SteamID this PC is paired with, "sent-…", what the site already has (news.rs), and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
 use crate::win;
 use std::path::PathBuf;
 
@@ -26,6 +26,9 @@ pub fn forget() {
     let _ = std::fs::remove_file(file());
     let _ = std::fs::remove_file(dir().join("look"));
     let _ = std::fs::remove_file(dir().join("me"));
+    for what in ["sent-games", "sent-friends"] {
+        let _ = std::fs::remove_file(dir().join(what));
+    }
     crate::look::forget();
     send(true); // whoever pairs it next expects it to work
 }
@@ -120,9 +123,22 @@ pub fn times() -> String {
     std::fs::read_to_string(dir().join("times")).unwrap_or_default()
 }
 pub fn save_times(s: &str) {
-    // Never half written: another file takes its place
-    let new = dir().join("times.new");
-    let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(&new, s)).and_then(|_| std::fs::rename(&new, dir().join("times")));
+    whole("times", s);
+}
+/// Never half written: another file takes its place
+fn whole(file: &str, s: &str) {
+    let new = dir().join(format!("{file}.new"));
+    let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(&new, s)).and_then(|_| std::fs::rename(&new, dir().join(file)));
+}
+
+/// What the site has confirmed it has, as news.rs writes it
+pub fn sent(what: &str) -> Option<String> {
+    std::fs::read_to_string(dir().join(what)).ok()
+}
+pub fn set_sent(what: &str, s: &str) {
+    if !cfg!(test) {
+        whole(what, s);
+    }
 }
 
 /// The setting "Update by itself"
