@@ -1,6 +1,6 @@
 # Vidyagaems Helper
 
-A small Windows program for [Vidyagaems](https://vidyagaems.dylanca.dev). It reads your games, playtime and achievements from Steam's files on your PC and sends them to the site.
+A small Windows program for [Vidyagaems](https://vidyagaems.dylanca.dev). It reads your games, playtime and achievements from Steam's files on your PC and sends them to the site. It can also show the step of your guide you're at over your game.
 
 ## Install
 
@@ -13,7 +13,8 @@ A small Windows program for [Vidyagaems](https://vidyagaems.dylanca.dev). It rea
 - **Sends** your PC's name, the game you play, your playtime and your achievements, only to the site, encrypted. Its window shows what is sent, as it's sent.
 - **Never** touches your password, messages or friends.
 - **Updates itself** only from the releases here, after checking they are signed with our key ([`src/update.rs`](src/update.rs)). You can turn that off in its menu.
-- **The site can't** change its settings or anything else on your PC.
+- **The site can** show text in the overlay when you press Overlay there. It can't change the helper's settings or anything else on your PC.
+- **Never** touches your games: the overlay is an ordinary window above them. It doesn't show over exclusive fullscreen: use borderless or windowed.
 
 All it reads is in [`src/steam.rs`](src/steam.rs), all it sends is in [`src/link.rs`](src/link.rs).
 

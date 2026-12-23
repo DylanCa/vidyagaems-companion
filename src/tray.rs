@@ -5,7 +5,7 @@ use crate::link::{self, Ask, Status};
 use crate::draw::{self, rect};
 use crate::sent::{self, What};
 use crate::win::{self, wide};
-use crate::keep;
+use crate::{keep, overlay};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::Sender;
@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub const CLASS: &str = "VidyagaemsHelper";
 const TITLE: &str = concat!("Vidyagaems Helper ", env!("CARGO_PKG_VERSION"));
 const SOURCE: &str = "https://github.com/DylanCa/vidyagaems-companion";
-const ICON: u32 = WM_APP; // the mouse on our icon
+pub const ICON: u32 = WM_APP; // the mouse on our icon
 const STATUS: u32 = WM_APP + 1; // another status
 /// From a second start of the program: show yourself
 pub const SHOW: u32 = WM_APP + 2;
@@ -43,6 +43,9 @@ const COPY: usize = 17;
 const SETTINGS: usize = 18;
 const SENDS: usize = 19;
 const UPDATES: usize = 20;
+const OVERLAY_CLOSE: usize = 21;
+const OVERLAY_THROUGH: usize = 22;
+const OVERLAY_SIZE: usize = 30; // and the next ones, as in keep::SIZES
 
 /// The window, before the screen's scale
 const WIDTH: i32 = 400;
@@ -392,6 +395,15 @@ unsafe fn menu(hwnd: HWND) {
     add(tick(win::starts_with_windows()), STARTS, "Start with Windows");
     add(tick(keep::updates()), UPDATES, "Update by itself");
     if paired {
+        let (o, sub) = (keep::overlay(), CreatePopupMenu()); // goes with the menu
+        let into = |flags: u32, id: usize, label: &str| AppendMenuW(sub, flags, id, wide(label).as_ptr());
+        into(if overlay::open() { MF_STRING } else { MF_GRAYED }, OVERLAY_CLOSE, "Close");
+        into(tick(o.through), OVERLAY_THROUGH, "Let clicks through to the game");
+        into(MF_SEPARATOR, 0, "");
+        for (i, (size, name)) in keep::SIZES.iter().enumerate() {
+            into(tick(o.size == *size), OVERLAY_SIZE + i, name);
+        }
+        add(MF_POPUP, sub as usize, "Overlay");
         add(MF_STRING, UNPAIR, "Unpair this PC");
     }
     add(MF_SEPARATOR, 0, "");
@@ -436,6 +448,16 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             update(hwnd);
         }
         UPDATES => keep::update(!keep::updates()),
+        OVERLAY_CLOSE => overlay::close(),
+        OVERLAY_THROUGH | OVERLAY_SIZE.. => {
+            let mut o = keep::overlay();
+            match keep::SIZES.get(id.wrapping_sub(OVERLAY_SIZE)) {
+                Some((size, _)) => o.size = *size,
+                None => o.through = !o.through,
+            }
+            keep::set_overlay(o);
+            overlay::update();
+        }
         QUIT => {
             DestroyWindow(hwnd);
         }
@@ -488,6 +510,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             update(hwnd);
         }
         SHOW => open_window(hwnd),
+        overlay::CHANGED => overlay::update(),
         WM_COMMAND => chosen(hwnd, w & 0xffff),
         WM_CTLCOLORSTATIC => {
             SetTextColor(w as HDC, draw::TEXT);

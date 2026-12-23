@@ -3,7 +3,7 @@
 // public key inside this program (KEY), the file is exactly the one that was signed, and it's newer than us.
 // Someone who can change the release but doesn't have the private key can't get anything installed.
 // A helper built by hand has no KEY and never updates itself.
-use crate::{keep, sent, tray, win};
+use crate::{keep, overlay, sent, tray, win};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -38,7 +38,7 @@ pub fn run(hwnd: isize, updated: bool) {
         std::thread::sleep(EVERY);
     }
     loop {
-        let playing = sent::with(|s| s.playing.is_some());
+        let playing = overlay::open() || sent::with(|s| s.playing.is_some());
         let wait = match if playing { Err(Offline) } else { newer() } {
             Ok(Some(file)) if install(&file, tray::visible(hwnd)) => return tray::quit(hwnd),
             Ok(_) => EVERY,
@@ -87,7 +87,7 @@ fn number(version: &str) -> Option<[u32; 3]> {
     let n: Option<Vec<u32>> = version.split('.').map(|n| n.parse().ok()).collect();
     n?.try_into().ok()
 }
-fn bytes(hex: &str) -> Option<Vec<u8>> {
+pub fn bytes(hex: &str) -> Option<Vec<u8>> {
     if hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
