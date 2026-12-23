@@ -26,6 +26,17 @@ pub struct Tile {
     pub side: usize,
     pub dots: Vec<[u8; 4]>,
 }
+/// How an unlock looks over the game, as in the Companion. The site says it all, so a new style needs nothing here
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Popup {
+    pub back: Rgb,
+    pub text: Rgb,
+    pub title: Rgb,
+    pub edge: Rgb,
+    pub wide: i32,
+    pub corner: i32,
+    pub font: usize,
+}
 #[derive(Debug, Clone, PartialEq)]
 pub struct Look {
     pub light: bool,
@@ -46,6 +57,8 @@ pub struct Look {
     pub border_accent: bool,
     /// Which of draw::FONTS: for titles, for the rest
     pub fonts: [usize; 2],
+    /// None: the overlay's own
+    pub popup: Option<Popup>,
 }
 
 /// The site's own, until it sends another
@@ -65,10 +78,21 @@ const MIDNIGHT: Look = Look {
     border: 0.0,
     border_accent: false,
     fonts: [0, 0],
+    popup: None,
 };
 
+fn font(v: &Value) -> usize {
+    ["inter", "nunito", "lora", "mono", "pixel"].iter().position(|f| v["font"] == *f).unwrap_or(0)
+}
 fn rgb(v: &Value) -> Option<Rgb> {
     update::bytes(v.as_str()?.strip_prefix('#')?)?.try_into().ok()
+}
+impl Popup {
+    fn from(v: &Value) -> Option<Popup> {
+        let c = |k: &str| rgb(&v[k]);
+        let n = |k: &str, most: i64| v[k].as_i64().unwrap_or(0).clamp(0, most) as i32;
+        Some(Popup { back: c("back")?, text: c("text")?, title: c("title")?, edge: c("edge")?, wide: n("wide", 6), corner: n("corner", 99), font: font(v) })
+    }
 }
 impl Tile {
     /// Each dot as "xxxyyyrrggbbaa"
@@ -87,7 +111,7 @@ impl Look {
     fn from(v: &Value, light: bool) -> Option<Look> {
         let c = |k: &str| rgb(&v[k]);
         let gradient = v["gradient"].as_array().and_then(|g| Some([rgb(g.first()?)?, rgb(g.get(1)?)?, rgb(g.get(2)?)?]));
-        let font = ["inter", "nunito", "lora", "mono", "pixel"].iter().position(|f| v["font"] == *f).unwrap_or(0);
+        let font = font(v);
         Some(Look {
             light,
             bg: c("bg")?, surface: c("surface")?, track: c("track")?, line: c("line")?, text: c("text")?, muted: c("muted")?, accent: c("accent")?,
@@ -98,6 +122,7 @@ impl Look {
             border: match v["border"].as_str() { Some("plain") | None => 0.0, Some("glow") => 1.0, Some("thin") => 1.5, Some("thick") => 3.0, _ => 2.0 },
             border_accent: v["borderAccent"] == true,
             fonts: [font, if font == 4 { 0 } else { font }], // the pixel font's small digits can't be read
+            popup: Popup::from(&v["popup"]),
         })
     }
 
@@ -254,7 +279,11 @@ mod tests {
     fn takes_only_a_whole_look() {
         let l = Look::from(&sent(), false).unwrap();
         assert_eq!((l.accent, l.corners, l.cards, l.border, l.fonts), ([0x66, 0xc0, 0xf4], Corners::Round, Cards::Glass, 3.0, [4, 0]));
-        assert_eq!(l.tile.unwrap().dots, [[0; 4], [0; 4], [255; 4], [0; 4]]);
+        assert_eq!(l.tile.as_ref().unwrap().dots, [[0; 4], [0; 4], [255; 4], [0; 4]]);
+        assert_eq!(l.popup, None);
+        let mut m = sent();
+        m["popup"] = json!({ "back": "#101112", "text": "#ffffff", "title": "#66c0f4", "edge": "#ffffff", "wide": 300, "corner": 99, "font": "lora" });
+        assert_eq!(Look::from(&m, false).unwrap().popup.map(|p| (p.back, p.wide, p.corner, p.font)), Some(([0x10, 0x11, 0x12], 6, 99, 2)));
         for (k, v) in [("bg", json!("red")), ("text", json!("#12345")), ("accent", Value::Null)] {
             let mut m = sent();
             m[k] = v;
