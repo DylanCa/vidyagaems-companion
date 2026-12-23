@@ -219,6 +219,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
     let (mut friends, mut friends_at, mut friends_on) = (Friends::default(), None::<Instant>, None);
     let mut last: Option<(u32, u64)> = None; // the game that ran, and when that was last seen
     let mut looks = 0;
+    let mut opened: Option<u32> = None; // the game the overlay opened by itself for: it closes with it
     sent::with(|s| s.stop());
     loop {
         let m = match listen(ws, &mut heard) {
@@ -239,7 +240,11 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             Some("facts") => wanted = m["appids"].as_array().into_iter().flatten().filter_map(|a| u32::try_from(a.as_u64()?).ok()).take(1000).collect(),
             Some("guide") if m["appid"].as_u64().is_some() && m["appid"].as_u64() == steam.now().playing.map(u64::from) => match keep::opens() {
                 keep::Opens::Nothing => {}
-                keep::Opens::Overlay => overlay::show(),
+                keep::Opens::Overlay if overlay::open() => {}
+                keep::Opens::Overlay => {
+                    overlay::show();
+                    opened = steam.now().playing;
+                }
                 keep::Opens::Browser => tray::browse(&format!("{}/companion?game={}", site(), m["appid"])),
             },
             Some("recap") if keep::recaps() => {
@@ -336,6 +341,10 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
                     sent::with(|s| s.add(sent::What::Friends(list.len())));
                     out.push(json!({ "t": "friends", "list": list }));
                 }
+            }
+            if opened.is_some() && steam.now().playing != opened {
+                opened = None;
+                overlay::close();
             }
             // A game starts, not one that already ran when we connected
             if let Some(app) = steam.now().playing {
