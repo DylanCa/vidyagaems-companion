@@ -5,7 +5,7 @@ use crate::link::{self, Ask, Status};
 use crate::draw::{self, rect};
 use crate::sent::{self, What};
 use crate::win::{self, wide};
-use crate::{keep, overlay, update};
+use crate::{keep, keys, overlay, update};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::Sender;
@@ -44,7 +44,10 @@ const SETTINGS: usize = 18;
 const SENDS: usize = 19;
 const UPDATES: usize = 20;
 const CHECK: usize = 23;
-const OVERLAY_CLOSE: usize = 21;
+const OVERLAY_OPEN: usize = 21; // or close
+const OVERLAY_DONE: usize = 27;
+const OVERLAY_SKIP: usize = 28;
+const OVERLAY_KEYS: usize = 29;
 const OVERLAY_THROUGH: usize = 22;
 const OVERLAY_BARE: usize = 24;
 const OVERLAY_SOUND: usize = 25;
@@ -412,7 +415,14 @@ unsafe fn menu(hwnd: HWND) {
     if paired {
         let (o, sub) = (keep::overlay(), CreatePopupMenu()); // goes with the menu
         let into = |flags: u32, id: usize, label: &str| AppendMenuW(sub, flags, id, wide(label).as_ptr());
-        into(if overlay::open() { MF_STRING } else { MF_GRAYED }, OVERLAY_CLOSE, "Close");
+        let open = overlay::open();
+        let with_key = |label: &str, key: usize| format!("{label}\t{}", keys::name(key));
+        into(MF_STRING, OVERLAY_OPEN, &with_key(if open { "Close" } else { "Show" }, keys::SHOW));
+        let on = if open { MF_STRING } else { MF_GRAYED };
+        into(on, OVERLAY_DONE, &with_key("Mark what's at the top as done", keys::DONE));
+        into(on, OVERLAY_SKIP, &with_key("Skip what's at the top", keys::SKIP));
+        into(MF_STRING, OVERLAY_KEYS, "Shortcuts…");
+        into(MF_SEPARATOR, 0, "");
         into(tick(o.bare), OVERLAY_BARE, "Straight on the game, no window");
         into(if o.bare { MF_CHECKED | MF_GRAYED } else { tick(o.through) }, OVERLAY_THROUGH, "Let clicks through to the game");
         into(MF_SEPARATOR, 0, "");
@@ -471,7 +481,10 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             APP.with_borrow(|a| a.as_ref().map(|a| a.checks.send(())));
             open_window(hwnd); // it says how it goes
         }
-        OVERLAY_CLOSE => overlay::close(),
+        OVERLAY_OPEN => overlay::toggle(),
+        OVERLAY_DONE => overlay::press("tick"),
+        OVERLAY_SKIP => overlay::press("skip"),
+        OVERLAY_KEYS => keys::open(hwnd),
         OVERLAY_THROUGH | OVERLAY_BARE | OVERLAY_SOUND | OVERLAY_BIG | OVERLAY_SIZE.. => {
             let mut o = keep::overlay();
             match id {
@@ -501,6 +514,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         STATUS => {
             tray(hwnd, NIM_MODIFY);
             update(hwnd);
+            keys::update(hwnd, paired());
         }
         WM_TIMER => {
             if IsWindowVisible(hwnd) == 0 {
@@ -536,7 +550,11 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             update(hwnd);
         }
         SHOW => open_window(hwnd),
-        overlay::CHANGED => overlay::update(),
+        overlay::CHANGED => {
+            overlay::update();
+            keys::update(hwnd, paired());
+        }
+        WM_HOTKEY => keys::pressed(w),
         WM_COMMAND => chosen(hwnd, w & 0xffff),
         WM_CTLCOLORSTATIC => {
             SetTextColor(w as HDC, draw::TEXT);

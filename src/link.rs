@@ -6,7 +6,7 @@
 //   changed the running game has new achievements               read    which achievements are unlocked in these games?
 //   achs    the answer to read                                  unpaired
 //   set     is "send data" on                               names   the names of games we sent the numbers of, for our window
-//   overlay is it open; "I finished the game"               overlay what the overlay shows, only text; close it (overlay.rs)
+//   overlay is it open; "I finished the game", done, skip   overlay what the overlay shows, only text; close it (overlay.rs)
 //   bye     unpaired here                                   icon    a small picture for it
 // The site can't change anything here: the settings are only in our window and menu (tray.rs).
 // While "send data" is off, or when Steam is signed in to another account than the paired one, the site is only told that Steam isn't running.
@@ -26,6 +26,8 @@ use tungstenite::{Message, WebSocket};
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
 const LOOK_EVERY: Duration = Duration::from_secs(2);
+/// How long a shortcut waits at most
+const WAKE: Duration = Duration::from_millis(300);
 /// The site pings every 30 seconds
 const SILENT: Duration = Duration::from_secs(100);
 const RETRY_FIRST: Duration = Duration::from_secs(5);
@@ -139,7 +141,7 @@ fn open(key: Option<&str>) -> Result<Socket, Error> {
         MaybeTlsStream::NativeTls(s) => s.get_ref(),
         _ => return Err(Error::ConnectionClosed),
     };
-    tcp.set_read_timeout(Some(LOOK_EVERY))?;
+    tcp.set_read_timeout(Some(WAKE))?;
     tcp.set_write_timeout(Some(Duration::from_secs(20)))?;
     say(&mut ws, json!({ "t": "hello", "pc": std::env::var("COMPUTERNAME").unwrap_or_default(), "app": env!("CARGO_PKG_VERSION") }))?;
     Ok(ws)
@@ -149,7 +151,7 @@ fn say(ws: &mut Socket, m: Value) -> Result<(), Error> {
     ws.send(Message::text(m.to_string()))
 }
 
-/// The site's next message. Ok(None): nothing within LOOK_EVERY
+/// The site's next message. Ok(None): nothing within WAKE
 fn listen(ws: &mut Socket, heard: &mut Instant) -> Result<Option<Value>, Error> {
     match ws.read() {
         Ok(m) => {
@@ -245,10 +247,11 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
                 return End::Lost;
             }
         }
-        let (open, finished) = (overlay::open(), overlay::finished());
-        if mine.is_some() && (overlaid != Some(open) || finished.is_some()) {
+        let open = overlay::open();
+        let (finished, press) = if mine.is_some() { overlay::said() } else { (None, None) };
+        if mine.is_some() && (overlaid != Some(open) || finished.is_some() || press.is_some()) {
             overlaid = Some(open);
-            if say(ws, json!({ "t": "overlay", "open": open, "finished": finished })).is_err() {
+            if say(ws, json!({ "t": "overlay", "open": open, "finished": finished, "press": press })).is_err() {
                 return End::Lost;
             }
         }
