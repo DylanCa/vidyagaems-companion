@@ -71,6 +71,11 @@ fn alive(pid: u32) -> bool {
     }
 }
 
+/// Windows' own setting: apps are light
+pub fn light() -> bool {
+    number(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme") == 1
+}
+
 // ---------- starting with Windows ----------
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const NAME: &str = "Vidyagaems Helper";

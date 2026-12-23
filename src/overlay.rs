@@ -1,11 +1,11 @@
-// The overlay: the step of your guide you're at, in a small window that stays above the game. The site sends its text when you
-// press Overlay there; × here closes it. Windows draws it over the screen: the game itself is never touched, so a game in
+// The overlay: the step of your guide you're at, in a small window that stays above the game. The site sends its text, once it's
+// opened there or here (a shortcut, the menu); × closes it. Windows draws it over the screen: the game itself is never touched, so a game in
 // exclusive fullscreen covers it. It never takes the keyboard from the game.
 // Something you unlock shows big for some seconds, in a second window. Both are only as large as what they show, also without
 // their background: a window as large as the screen would cost the game more.
 use crate::draw::{self, rect};
 use crate::win::wide;
-use crate::{chime, keep, tray, update};
+use crate::{chime, keep, keys, tray, update};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -16,14 +16,18 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, W
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 /// To our main window: what the overlay shows changed
 pub const CHANGED: u32 = WM_APP + 3;
+const DID: usize = 2; // the timer that takes away what a shortcut did
 const CLASS: &str = "VidyagaemsOverlay";
 const BIG_CLASS: &str = "VidyagaemsUnlock";
 const BIG_WIDTH: i32 = 420;
 const BIG_FOR: u32 = 6000;
+const NOTE_FOR: u32 = 12000;
+const DID_FOR: u32 = 5000;
 const WIDTH: i32 = 340;
 const PAD: i32 = 12;
 const ROUND: i32 = 12;
@@ -60,19 +64,20 @@ struct View {
     /// The latest unlock, for the big one
     got: Item,
 }
-/// An unlock, shown big
-#[derive(Debug, Clone, PartialEq)]
+/// An unlock, shown big, or a note: a title and some lines, without a picture
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Unlock {
     what: Item,
     title: String,
     count: String,
+    lines: Vec<String>,
 }
 impl Unlock {
-    /// When the same game has more than before
+    /// When the same game has more than before, with a new latest one: what you mark as done yourself is no unlock
     fn between(old: &View, new: &View) -> Option<Unlock> {
-        let more = new.done.checked_sub(old.done).filter(|m| *m > 0 && old.name == new.name && old.total == new.total)?;
+        let more = new.done.checked_sub(old.done).filter(|m| *m > 0 && old.name == new.name && old.total == new.total && !new.got.name.is_empty() && old.got.name != new.got.name)?;
         let title = if new.done == new.total { "That's 100%!".into() } else if more > 1 { format!("{more} achievements unlocked") } else { "Achievement unlocked".into() };
-        Some(Unlock { what: new.got.clone(), title, count: format!("{} of {}", new.done, new.total) })
+        Some(Unlock { what: new.got.clone(), title, count: format!("{} of {}", new.done, new.total), lines: Vec::new() })
     }
 }
 #[derive(Default)]
@@ -83,6 +88,10 @@ struct Now {
     offline: bool,
     icons: HashMap<String, Vec<u8>>,
     finished: Option<String>,
+    /// A shortcut: "tick" or "skip"
+    press: Option<&'static str>,
+    /// What it did, says the site
+    did: String,
     unlock: Option<Unlock>,
 }
 
@@ -97,7 +106,7 @@ fn changed() {
 }
 
 // ---------- for the connection's thread ----------
-/// What the site says: { t: "overlay", view } to show it, view null to close it, asleep; { t: "icon", id, px }
+/// What the site says: { t: "overlay", view } to show it, view null to close it; asleep; did, what a shortcut did; { t: "icon", id, px }
 pub fn hear(m: &Value) {
     with(|n| match m["t"].as_str() {
         Some("icon") => {
@@ -117,6 +126,7 @@ pub fn hear(m: &Value) {
                 n.icons.clear();
             }
         }
+        _ if m.get("did").is_some() => n.did = text(&m["did"], 200),
         _ => n.asleep = m["asleep"] == true,
     });
     changed();
@@ -133,9 +143,31 @@ pub fn connected(yes: bool) {
         changed();
     }
 }
-/// "I finished the game" was pressed
-pub fn finished() -> Option<String> {
-    with(|n| n.finished.take())
+/// "I finished the game" was pressed, or a shortcut
+pub fn said() -> (Option<String>, Option<&'static str>) {
+    with(|n| (n.finished.take(), n.press.take()))
+}
+
+// ---------- for any thread ----------
+/// Opens it: the site hears that it's open and sends the step
+pub fn show() {
+    with(|n| {
+        n.view.get_or_insert_with(|| View { name: "Vidyagaems".into(), says: "Looking for your step…".into(), ..Default::default() });
+    });
+    changed();
+}
+pub fn toggle() {
+    if open() { close() } else { show() }
+}
+/// Marks what's at the top: "tick" or "skip"
+pub fn press(what: &'static str) {
+    with(|n| n.press = n.view.as_ref().map(|_| what));
+}
+/// A title and some lines in the middle of the screen for some seconds, also while the overlay is closed
+#[allow(dead_code)] // for the recap
+pub fn note(title: &str, lines: Vec<String>) {
+    with(|n| n.unlock = Some(Unlock { title: title.into(), lines, ..Default::default() }));
+    changed();
 }
 
 fn text(v: &Value, most: usize) -> String {
@@ -183,13 +215,22 @@ pub fn start(owner: isize) {
 /// As it should be now: opened, drawn again, or gone
 pub unsafe fn update() {
     let old = WINDOW.get();
+    let o = keep::overlay();
+    if let Some(u) = with(|n| n.unlock.take()) {
+        let unlock = u.lines.is_empty();
+        if unlock && !o.quiet {
+            chime::play();
+        }
+        if !unlock || (!o.small && !u.what.name.is_empty()) {
+            big(u);
+        }
+    } else if let Some((h, u)) = BIG.with_borrow(|b| b.clone()) {
+        show_big(h, &u); // its icon may just have come
+    }
     if !open() {
         if !old.is_null() {
             WINDOW.set(null_mut());
             DestroyWindow(old);
-            if let Some((big, _)) = BIG.take() {
-                DestroyWindow(big);
-            }
         }
         return;
     }
@@ -202,20 +243,12 @@ pub unsafe fn update() {
         SetTimer(hwnd, 1, 2000, None); // stays above games that put themselves on top
     }
     let hwnd = WINDOW.get();
-    let o = keep::overlay();
     let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & !WS_EX_TRANSPARENT;
     SetWindowLongW(hwnd, GWL_EXSTYLE, (style | if o.through || o.bare { WS_EX_TRANSPARENT } else { 0 }) as i32);
-    show(hwnd, place());
+    redraw(hwnd, place());
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    if let Some(u) = with(|n| n.unlock.take()) {
-        if !o.quiet {
-            chime::play();
-        }
-        if !o.small && !u.what.name.is_empty() {
-            big(hwnd, u);
-        }
-    } else if let Some((h, u)) = BIG.with_borrow(|b| b.clone()) {
-        show_big(h, hwnd, &u); // its icon may just have come
+    if with(|n| !n.did.is_empty()) {
+        SetTimer(hwnd, DID, DID_FOR, None);
     }
 }
 
@@ -224,21 +257,21 @@ unsafe fn create(class: &str, title: &str, at: POINT, more: WINDOW_EX_STYLE) -> 
     CreateWindowExW(style, wide(class).as_ptr(), wide(title).as_ptr(), WS_POPUP, at.x, at.y, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null())
 }
 
-/// Shows an unlock for BIG_FOR, on the overlay's screen. A new one takes the place of the one there
-unsafe fn big(overlay: HWND, u: Unlock) {
+/// Shows an unlock or a note for some seconds, on the overlay's screen. A new one takes the place of the one there
+unsafe fn big(u: Unlock) {
     let old = BIG.take();
     let hwnd = old.map_or_else(|| create(BIG_CLASS, &u.title, place(), WS_EX_TRANSPARENT), |o| o.0);
     if hwnd.is_null() {
         return;
     }
-    show_big(hwnd, overlay, &u);
-    BIG.set(Some((hwnd, u)));
+    show_big(hwnd, &u);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    SetTimer(hwnd, 1, BIG_FOR, None);
+    SetTimer(hwnd, 1, if u.lines.is_empty() { BIG_FOR } else { NOTE_FOR }, None);
+    BIG.set(Some((hwnd, u)));
 }
-unsafe fn show_big(hwnd: HWND, overlay: HWND, u: &Unlock) {
-    let screen = screen(MonitorFromWindow(overlay, MONITOR_DEFAULTTONEAREST));
-    let (o, dpi) = (keep::overlay(), GetDpiForWindow(overlay).max(96) as i32);
+unsafe fn show_big(hwnd: HWND, u: &Unlock) {
+    let screen = screen(MonitorFromPoint(place(), MONITOR_DEFAULTTONEAREST));
+    let (o, dpi) = (keep::overlay(), GetDpiForWindow(hwnd).max(96) as i32);
     let back = if o.bare { None } else { Some(BACK) };
     let Some(p) = Picture::new(BIG_WIDTH, dpi * o.size as i32, 400, back, |dc, n, px| paint_big(dc, n, u, px)) else { return };
     put(hwnd, &p, POINT { x: (screen.left + screen.right - p.w) / 2, y: screen.bottom - (screen.bottom - screen.top) / 7 - p.h });
@@ -260,7 +293,7 @@ unsafe fn place() -> POINT {
     POINT { x, y }
 }
 
-unsafe fn show(hwnd: HWND, at: POINT) {
+unsafe fn redraw(hwnd: HWND, at: POINT) {
     let screen = screen(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST));
     let o = keep::overlay();
     let scale = GetDpiForWindow(hwnd).max(96) as i32 * o.size as i32;
@@ -395,6 +428,16 @@ unsafe fn picture(dc: HDC, n: &Now, icon: &str, r: RECT, round: i32) {
 unsafe fn paint_big(dc: HDC, n: &Now, u: &Unlock, px: &dyn Fn(i32) -> i32) -> i32 {
     let font = |size: i32, weight: i32| CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, ANTIALIASED_QUALITY as u32, 0, wide("Segoe UI").as_ptr());
     let (small, large) = (font(13, 600), font(20, 600));
+    if !u.lines.is_empty() {
+        let (left, right, mut y) = (px(16), px(BIG_WIDTH - 16), px(14));
+        for (i, s) in std::iter::once(&u.title).chain(&u.lines).enumerate() {
+            let (font, colour) = if i == 0 { (large, draw::TEXT) } else { (small, draw::MUTED) };
+            y += draw::lines(dc, font, colour, RECT { left, top: y, right, bottom: y }, 2, s) + px(4);
+        }
+        DeleteObject(small);
+        DeleteObject(large);
+        return y + px(10);
+    }
     let side = px(56);
     picture(dc, n, &u.what.icon, rect(px(14), px(14), side, side), px(8));
     let (left, right) = (px(84), px(BIG_WIDTH - 14));
@@ -448,7 +491,9 @@ unsafe fn paint(dc: HDC, n: &Now, bare: bool, px: &dyn Fn(i32) -> i32) -> (i32, 
         y += px(36);
     }
     if bare && !v.finish.is_empty() {
-        say(&mut y, left, normal, draw::ACCENT, 2, 6, "Finished the game? Say so in the Companion"); // no clicks here
+        let key = keys::name(keys::DONE);
+        let how = if key.is_empty() { "Say so in the Companion" } else { &key };
+        say(&mut y, left, normal, draw::ACCENT, 2, 6, &format!("Finished the game? {how}")); // no clicks here
     }
     if !v.miss.is_empty() {
         let top = y;
@@ -475,7 +520,7 @@ unsafe fn paint(dc: HDC, n: &Now, bare: bool, px: &dyn Fn(i32) -> i32) -> (i32, 
         Now { asleep: true, .. } => "Open the Companion on the site to keep this up to date",
         _ => "",
     };
-    for (colour, s) in [(draw::GREEN, v.last.as_str()), (draw::YELLOW, foot)] {
+    for (colour, s) in [(draw::ACCENT, n.did.as_str()), (draw::GREEN, v.last.as_str()), (draw::YELLOW, foot)] {
         say(&mut y, left, small, colour, 2, 5, s);
     }
     for f in fonts {
@@ -505,6 +550,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             return if button { HTCLIENT } else { HTCAPTION } as LRESULT;
         }
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_CLOSE => close(),
         WM_LBUTTONUP => {
             let p = point(hwnd, l, false);
             let Some(s) = spots() else { return 0 };
@@ -526,8 +572,14 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         }
         WM_DPICHANGED => {
             let r = &*(l as *const RECT);
-            show(hwnd, POINT { x: r.left, y: r.top });
+            redraw(hwnd, POINT { x: r.left, y: r.top });
         }
+        WM_TIMER if w == DID => {
+            KillTimer(hwnd, DID);
+            with(|n| n.did.clear());
+            changed();
+        }
+        WM_TIMER if !GetCapture().is_null() => {} // our menu is open: it stays above
         WM_TIMER => {
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
@@ -585,13 +637,15 @@ mod tests {
 
     #[test]
     fn knows_an_unlock() {
-        let view = |name: &str, done| View { name: name.into(), done, total: 3, got: Item { name: "Smash TV".into(), ..Default::default() }, ..Default::default() };
-        let says = |a: &View, b: &View| Unlock::between(a, b).map(|u| (u.title, u.what.name, u.count));
+        let view = |name: &str, done| View { name: name.into(), done, total: 3, ..Default::default() };
+        let got = |v: &View| View { got: Item { name: "Smash TV".into(), ..Default::default() }, ..v.clone() };
+        let says = |a: &View, b: &View| Unlock::between(a, &got(b)).map(|u| (u.title, u.what.name, u.count));
         let said = |title: &str, count: &str| Some((title.to_string(), "Smash TV".to_string(), count.to_string()));
         assert_eq!(says(&view("Portal 2", 0), &view("Portal 2", 1)), said("Achievement unlocked", "1 of 3"));
         assert_eq!(says(&view("Portal 2", 0), &view("Portal 2", 2)), said("2 achievements unlocked", "2 of 3"));
         assert_eq!(says(&view("Portal 2", 2), &view("Portal 2", 3)), said("That's 100%!", "3 of 3"));
         assert_eq!(says(&view("Portal 2", 1), &view("Portal 2", 1)), None);
         assert_eq!(says(&view("Portal", 1), &view("Portal 2", 2)), None, "another game");
+        assert_eq!(says(&got(&view("Portal 2", 1)), &view("Portal 2", 2)), None, "marked by hand");
     }
 }

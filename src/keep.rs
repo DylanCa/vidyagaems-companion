@@ -1,4 +1,4 @@
-// What is kept on this PC, in %APPDATA%\Vidyagaems Helper: "overlay", where the overlay was left and its settings, "paused" and "no-updates", empty files, only while sending data or
+// What is kept on this PC, in %APPDATA%\Vidyagaems Helper: "look", the look of our window as the site sent it, "overlay", where the overlay was left and its settings, "keys", its shortcuts, "paused" and "no-updates", empty files, only while sending data or
 // updating is off, and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
 use crate::win;
 use std::path::PathBuf;
@@ -24,7 +24,17 @@ pub fn save(key: &str) {
 
 pub fn forget() {
     let _ = std::fs::remove_file(file());
+    let _ = std::fs::remove_file(dir().join("look"));
+    crate::look::forget();
     send(true); // whoever pairs it next expects it to work
+}
+
+/// The window's look, as the site sent it (look.rs)
+pub fn look() -> Option<String> {
+    std::fs::read_to_string(dir().join("look")).ok()
+}
+pub fn set_look(m: &str) {
+    let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(dir().join("look"), m));
 }
 
 /// The setting "Send data"
@@ -78,9 +88,29 @@ pub fn set_overlay(o: Overlay) {
     let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(dir().join("overlay"), format!("{} {flags}{at}", o.size)));
 }
 
+/// The overlay's shortcuts, as keys.rs reads them: show or hide, done, skip. 0: off
+const KEYS: [u16; 3] = [0x0378, 0x0379, 0x037a]; // Ctrl+Shift+F9, F10, F11
+pub fn keys() -> [u16; 3] {
+    read_keys(&std::fs::read_to_string(dir().join("keys")).unwrap_or_default())
+}
+fn read_keys(s: &str) -> [u16; 3] {
+    let n: Vec<u16> = s.split(' ').filter_map(|n| n.parse().ok()).collect();
+    n.try_into().unwrap_or(KEYS)
+}
+pub fn set_keys(k: [u16; 3]) {
+    let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(dir().join("keys"), k.map(|n| n.to_string()).join(" ")));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_shortcuts() {
+        assert_eq!(read_keys(""), KEYS);
+        assert_eq!(read_keys("888 0 890"), [888, 0, 890]);
+        assert_eq!(read_keys("888 70000 890"), KEYS);
+    }
 
     #[test]
     fn reads_the_overlays_settings() {

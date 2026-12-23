@@ -1,23 +1,27 @@
 // What you see: an icon beside the clock with a dot (green: sends data, yellow: connected, nothing to send, red: not connected)
-// and a menu, and one small window: the code to pair this PC, then what is sent, as it's sent.
-// Drawn by Windows itself, no browser inside.
+// and a menu, and one small window beside it: the code to pair this PC, then what is sent, as it's sent.
+// Drawn by Windows itself, no browser inside, in the look picked on the site (look.rs). It has no title bar: it moves from
+// anywhere but its buttons.
 use crate::link::{self, Ask, Status};
-use crate::draw::{self, rect};
+use crate::draw::{self, colour, rect, Canvas, Fill, Rgb};
+use crate::look::{self, Corners, Look};
 use crate::sent::{self, What};
 use crate::win::{self, wide};
-use crate::{keep, overlay, update};
-use std::cell::RefCell;
+use crate::{keep, keys, overlay, update};
+use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::Sender;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{GlobalFree, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED};
-use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows_sys::Win32::UI::Controls::{WM_MOUSELEAVE, DRAWITEMSTRUCT, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED};
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -32,6 +36,7 @@ const CF_UNICODETEXT: u32 = 13;
 
 // Not 1 and 2: Windows sends those for Enter and Esc
 const ESC: usize = 2;
+const MORE: usize = 8;
 const OPEN: usize = 10;
 const UNPAIR: usize = 11;
 const SITE: usize = 12;
@@ -44,7 +49,10 @@ const SETTINGS: usize = 18;
 const SENDS: usize = 19;
 const UPDATES: usize = 20;
 const CHECK: usize = 23;
-const OVERLAY_CLOSE: usize = 21;
+const OVERLAY_OPEN: usize = 21; // or close
+const OVERLAY_DONE: usize = 27;
+const OVERLAY_SKIP: usize = 28;
+const OVERLAY_KEYS: usize = 29;
 const OVERLAY_THROUGH: usize = 22;
 const OVERLAY_BARE: usize = 24;
 const OVERLAY_SOUND: usize = 25;
@@ -52,10 +60,12 @@ const OVERLAY_BIG: usize = 26;
 const OVERLAY_SIZE: usize = 30; // and the next ones, as in keep::SIZES
 
 /// The window, before the screen's scale
-const WIDTH: i32 = 400;
-const HEIGHT_CODE: i32 = 240;
-const HEIGHT: i32 = 606;
-const LINES: usize = 7;
+const WIDTH: i32 = 380;
+const HEIGHT_CODE: i32 = 268;
+const HEIGHT: i32 = 540;
+const LINES: usize = 5;
+/// From the edges of the screen, when it opens beside the clock
+const GAP: i32 = 12;
 
 /// Set by the connection's thread, read by the window's
 static NOW: Mutex<Status> = Mutex::new(Status::Connecting);
@@ -66,7 +76,7 @@ fn now() -> Status {
 struct App {
     asks: Sender<Ask>,
     checks: Sender<()>,
-    fonts: [HFONT; 5], // TEXT, BOLD, SMALL, TITLE, CODE
+    fonts: [HFONT; 6], // TEXT, BOLD, SMALL, BUTTON, CODE, TITLE_FONT
     code: HWND,
     text: HWND,
     buttons: [HWND; BUTTONS.len()], // BUTTONS
@@ -76,20 +86,42 @@ struct App {
 const TEXT: usize = 0;
 const BOLD: usize = 1;
 const SMALL: usize = 2;
-const TITLE_FONT: usize = 3;
+const BUTTON: usize = 3;
 const CODE: usize = 4;
-/// Its number, what it says, does it go with the code; where
-const BUTTONS: [(usize, &str, bool, [i32; 4]); 8] = [
-    (SETTINGS, "Open Settings", true, [60, 146, 130, 32]),
-    (COPY, "Copy the code", true, [210, 146, 130, 32]),
-    (SENDS, "Send data", false, [16, 432, 368, 34]),
-    (STARTS, "Start with Windows", false, [16, 470, 368, 34]),
-    (SETTINGS, "Manage PCs on the site", false, [16, 518, 178, 32]),
-    (RAW, "See everything it can send", false, [206, 518, 178, 32]),
-    (CHECK, "", true, [60, 188, 280, 32]), // update.rs says what
-    (CHECK, "", false, [16, 558, 368, 32]),
+const TITLE_FONT: usize = 5;
+/// Its number, what it says, does it go with the code (None: always there), where
+const BUTTONS: [(usize, &str, Option<bool>, [i32; 4]); 10] = [
+    (SETTINGS, "Open Settings", Some(true), [14, 184, 171, 34]),
+    (COPY, "Copy the code", Some(true), [195, 184, 171, 34]),
+    (SENDS, "Send data", Some(false), [20, 380, 340, 36]),
+    (STARTS, "Start with Windows", Some(false), [20, 416, 340, 36]),
+    (SETTINGS, "Manage PCs on the site", Some(false), [14, 466, 171, 34]),
+    (RAW, "See all it can send", Some(false), [195, 466, 171, 34]),
+    (CHECK, "", Some(true), [14, 230, 352, 28]), // update.rs says what
+    (CHECK, "", Some(false), [14, 504, 352, 28]),
+    (MORE, "Menu", None, [306, 13, 28, 28]),
+    (ESC, "Close", None, [338, 13, 28, 28]),
 ];
-thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static BACK: RefCell<Option<Drawn>> = const { RefCell::new(None) };
+    /// The look's fonts, as layout made them
+    static WRITTEN: Cell<[usize; 2]> = const { Cell::new([0; 2]) };
+    /// The button under the mouse
+    static HOVER: Cell<HWND> = const { Cell::new(null_mut()) };
+    /// Someone moved it: it stays there until the helper stops
+    static MOVED: Cell<bool> = const { Cell::new(false) };
+    /// When another window was clicked last: a click on our icon does that too
+    static LEFT: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+/// Kept, as the background takes the longest to draw
+struct Drawn {
+    look: Look,
+    dpi: i32,
+    /// Only the background, then everything but the buttons
+    back: Canvas,
+    all: Canvas,
+}
 
 unsafe fn scale(hwnd: HWND) -> impl Fn(i32) -> i32 {
     let dpi = GetDpiForWindow(hwnd).max(96) as i32;
@@ -105,21 +137,23 @@ pub fn start(asks: Sender<Ask>, checks: Sender<()>) -> isize {
         let (class, title, inst) = (wide(CLASS), wide(TITLE), GetModuleHandleW(null()));
         let wc = WNDCLASSW { lpfnWndProc: Some(window), hInstance: inst, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
         RegisterClassW(&wc);
-        let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 0, 0, null_mut(), null_mut(), inst, null());
-        let dark = 1i32;
-        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, (&raw const dark).cast(), 4);
+        // Like what opens beside the clock in Windows itself: no title bar, and not in the taskbar
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), title.as_ptr(), WS_POPUP | WS_SYSMENU | WS_CLIPCHILDREN, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
         let child = |class: &str, style: u32, id: usize, label: &str| CreateWindowExW(0, wide(class).as_ptr(), wide(label).as_ptr(), WS_CHILD | style, 0, 0, 0, 0, hwnd, id as HMENU, inst, null());
-        const CENTER: u32 = 1; // SS_CENTER
+        const OWN: u32 = 13; // SS_OWNERDRAW
         let app = App {
             asks,
             checks,
-            fonts: [null_mut(); 5],
-            text: child("STATIC", CENTER, 0, ""),
-            code: child("STATIC", CENTER, 0, ""),
+            fonts: [null_mut(); 6],
+            text: child("STATIC", OWN, 0, ""),
+            code: child("STATIC", OWN, 0, ""),
             buttons: BUTTONS.map(|(id, label, ..)| child("BUTTON", WS_TABSTOP | BS_OWNERDRAW as u32, id, label)),
             icons: [null_mut(); 2],
             taskbar: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
         };
+        for b in app.buttons {
+            SetWindowSubclass(b, Some(hovered), 1, 0);
+        }
         APP.set(Some(app));
         layout(hwnd);
         fit(hwnd);
@@ -128,42 +162,64 @@ pub fn start(asks: Sender<Ask>, checks: Sender<()>) -> isize {
     }
 }
 
-/// Fonts and places, for the scale of the screen the window is on
+/// Fonts and places, for the scale of the screen the window is on, and its look
 unsafe fn layout(hwnd: HWND) {
-    let px = scale(hwnd);
-    let font = |size: i32, weight: i32| CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, CLEARTYPE_QUALITY as u32, 0, wide("Segoe UI").as_ptr());
+    let (px, look) = (scale(hwnd), look::now());
+    WRITTEN.set(look.fonts);
+    let font = |size: i32, bold: bool| draw::font(look.fonts[1], px(size), bold);
+    let title = draw::font(look.fonts[0], px(if look.fonts[0] == look.fonts[1] { 14 } else { 18 }), true); // the pixel font is small
+    let new = [font(13, false), font(14, true), font(12, false), font(12, true), font(32, true), title];
     APP.with_borrow_mut(|a| {
         let Some(a) = a else { return };
-        let old = std::mem::replace(&mut a.fonts, [font(14, 400), font(14, 600), font(12, 400), font(18, 600), font(38, 600)]);
-        SendMessageW(a.text, WM_SETFONT, a.fonts[TEXT] as WPARAM, 1);
-        SendMessageW(a.code, WM_SETFONT, a.fonts[CODE] as WPARAM, 1);
-        for f in old {
+        for f in std::mem::replace(&mut a.fonts, new) {
             DeleteObject(f);
         }
-        MoveWindow(a.text, px(20), px(20), px(360), px(44), 1);
-        MoveWindow(a.code, px(20), px(72), px(360), px(54), 1);
+        MoveWindow(a.text, px(14), px(62), px(352), px(40), 1);
+        MoveWindow(a.code, px(14), px(110), px(352), px(60), 1);
         for (h, (.., [x, y, w, hh])) in a.buttons.iter().zip(BUTTONS) {
             MoveWindow(*h, px(x), px(y), px(w), px(hh), 1);
         }
     });
 }
-/// As high as what it shows
+/// As high as what it shows, beside our icon unless someone moved it
 unsafe fn fit(hwnd: HWND) {
     let px = scale(hwnd);
-    let mut size = rect(0, 0, px(WIDTH), px(if paired() { HEIGHT } else { HEIGHT_CODE }));
-    AdjustWindowRectExForDpi(&mut size, GetWindowLongW(hwnd, GWL_STYLE) as u32, 0, 0, GetDpiForWindow(hwnd));
-    let (w, h) = (size.right - size.left, size.bottom - size.top);
-    let mut is = rect(0, 0, 0, 0);
+    let (w, h) = (px(WIDTH), px(if paired() { HEIGHT } else { HEIGHT_CODE }));
+    let (mut is, mut icon) = (rect(0, 0, 0, 0), rect(0, 0, 0, 0));
     GetWindowRect(hwnd, &mut is);
-    if (is.right - is.left, is.bottom - is.top) == (w, h) {
-        return;
-    }
-    // Grown over the bottom of the screen: moved up
+    let known = Shell_NotifyIconGetRect(&NOTIFYICONIDENTIFIER { cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: hwnd, uID: 1, guidItem: std::mem::zeroed() }, &mut icon) == 0;
+    let moved = MOVED.get();
+    let monitor = if moved { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) } else { MonitorFromPoint(POINT { x: icon.left, y: icon.top }, MONITOR_DEFAULTTOPRIMARY) };
     let mut m: MONITORINFO = std::mem::zeroed();
     m.cbSize = size_of::<MONITORINFO>() as u32;
-    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut m);
-    let (x, y) = (is.left.min(m.rcWork.right - w).max(m.rcWork.left), is.top.min(m.rcWork.bottom - h).max(m.rcWork.top));
-    SetWindowPos(hwnd, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    GetMonitorInfoW(monitor, &mut m);
+    let (all, free, gap) = (m.rcMonitor, m.rcWork, if moved { 0 } else { px(GAP) });
+    let (x, y) = if moved {
+        (is.left, is.top)
+    } else if known {
+        // The taskbar can also be on top
+        ((icon.left + icon.right - w) / 2, if icon.top < (all.top + all.bottom) / 2 { free.top } else { free.bottom })
+    } else {
+        (free.right, free.bottom)
+    };
+    let (x, y) = (x.min(free.right - w - gap).max(free.left + gap), y.min(free.bottom - h - gap).max(free.top + gap));
+    if (is.left, is.top, is.right - is.left, is.bottom - is.top) != (x, y, w, h) {
+        SetWindowPos(hwnd, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    corners(hwnd, w, h);
+}
+/// Round where Windows does it (11), else cut out by us
+unsafe fn corners(hwnd: HWND, w: i32, h: i32) {
+    let (px, look) = (scale(hwnd), look::now());
+    let sharp = look.corners == Corners::Sharp;
+    let how = if sharp { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
+    if DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, (&raw const how).cast(), 4) == 0 {
+        let edge = colour(look.line);
+        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as u32, (&raw const edge).cast(), 4);
+    } else {
+        let r = px(if sharp { 0 } else { 16 });
+        SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, r, r), 1); // Windows keeps it
+    }
 }
 
 /// Until Quit
@@ -209,7 +265,15 @@ fn line() -> &'static str {
         Status::Offline => "Not connected. Trying again soon",
     }
 }
-fn dot() -> COLORREF {
+fn dot(look: &Look) -> Rgb {
+    match now() {
+        Status::Sending => look.green(),
+        Status::Idle | Status::NoSteam | Status::Paused | Status::OtherAccount => look.yellow(),
+        Status::Connecting | Status::Code(_) | Status::Offline => look.red(),
+    }
+}
+/// On our icon, whatever the look
+fn icon_dot() -> COLORREF {
     match now() {
         Status::Sending => draw::GREEN,
         Status::Idle | Status::NoSteam | Status::Paused | Status::OtherAccount => draw::YELLOW,
@@ -224,7 +288,7 @@ unsafe fn tray(hwnd: HWND, what: NOTIFY_ICON_MESSAGE) {
     n.uID = 1;
     n.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     n.uCallbackMessage = ICON;
-    let made = [SM_CXSMICON, SM_CXICON].map(|s| draw::icon(GetSystemMetrics(s), dot()));
+    let made = [SM_CXSMICON, SM_CXICON].map(|s| draw::icon(GetSystemMetrics(s), icon_dot()));
     n.hIcon = made[0];
     let tip = wide(&format!("{TITLE}: {}", line()));
     n.szTip[..tip.len()].copy_from_slice(&tip);
@@ -255,102 +319,192 @@ unsafe fn update(hwnd: HWND) {
         if id == CHECK {
             SetWindowTextW(h, wide(update::says()).as_ptr());
         }
-        ShowWindow(h, if with_code != paired && (paired || id == CHECK || !code.is_empty()) { SW_SHOW } else { SW_HIDE });
+        ShowWindow(h, if with_code.is_none_or(|c| c != paired) && (paired || id == CHECK || with_code.is_none() || !code.is_empty()) { SW_SHOW } else { SW_HIDE });
     }
     // For screen readers: a switch says what it's set to
-    for (h, name, on) in [(buttons[2], "Send data", keep::sends()), (buttons[3], "Start with Windows", win::starts_with_windows())] {
-        SetWindowTextW(h, wide(&format!("{name}: {}", if on { "on" } else { "off" })).as_ptr());
+    for (h, (id, name, ..)) in buttons.into_iter().zip(BUTTONS) {
+        if let Some(on) = switch(id) {
+            SetWindowTextW(h, wide(&format!("{name}: {}", if on { "on" } else { "off" })).as_ptr());
+        }
+    }
+    if WRITTEN.get() != look::now().fonts {
+        layout(hwnd);
     }
     fit(hwnd);
+    render(hwnd);
     RedrawWindow(hwnd, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
-fn fonts() -> [HFONT; 5] {
-    APP.with_borrow(|a| a.as_ref().map(|a| a.fonts)).unwrap_or([null_mut(); 5])
+fn fonts() -> [HFONT; 6] {
+    APP.with_borrow(|a| a.as_ref().map(|a| a.fonts)).unwrap_or([null_mut(); 6])
 }
 
-/// Everything but the buttons
-unsafe fn paint(hwnd: HWND, dc: HDC) {
-    let (px, fonts) = (scale(hwnd), fonts());
+/// Draws everything but the buttons, which take what's under them from it
+unsafe fn render(hwnd: HWND) {
+    let (look, dpi) = (look::now(), GetDpiForWindow(hwnd).max(96) as i32);
+    let mut r = rect(0, 0, 0, 0);
+    GetClientRect(hwnd, &mut r);
+    let kept = BACK.take().filter(|b| b.look == look && b.dpi == dpi && (b.back.w, b.back.h) == (r.right, r.bottom));
+    let back = kept.map(|b| b.back).or_else(|| {
+        let mut c = Canvas::new(r.right, r.bottom)?;
+        look::background(&mut c, &look, dpi as f32 / 96.0);
+        Some(c)
+    });
+    let Some((back, mut all)) = back.and_then(|b| Some((b.part(r)?, b))) else { return };
+    paint(&mut all, &look, &scale(hwnd));
+    BACK.set(Some(Drawn { look, dpi, back, all }));
+}
+unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
+    let fonts = fonts();
     let at = |x, y, w, h| rect(px(x), px(y), px(w), px(h));
-    let back = CreateSolidBrush(draw::BG);
-    FillRect(dc, &at(0, 0, WIDTH, HEIGHT), back);
-    DeleteObject(back);
+    let [text, muted] = [look.text, look.muted].map(colour);
+    let dot = dot(look);
+    let icon = LoadImageW(GetModuleHandleW(null()), 1 as *const u16, IMAGE_ICON, px(30), px(30), 0);
+    DrawIconEx(c.dc, px(14), px(12), icon, px(30), px(30), 0, null_mut(), DI_NORMAL);
+    DestroyIcon(icon);
+    draw::text(c.dc, fonts[TITLE_FONT], text, at(54, 9, 246, 20), DT_LEFT, "Vidyagaems Helper");
+    c.round(at(54, 34, 8, 8), px(4) as f32, Fill::solid(dot));
+    draw::text(c.dc, fonts[SMALL], muted, at(68, 29, 234, 18), DT_LEFT, line());
     if !paired() {
+        look.card(c, at(14, 110, 352, 60), px);
         return;
     }
-    draw::round(dc, at(18, 21, 12, 12), px(6), dot(), draw::BG);
-    draw::text(dc, fonts[TITLE_FONT], draw::TEXT, at(40, 12, 344, 30), DT_LEFT, line());
     sent::with(|s| {
-        draw::round(dc, at(16, 52, 368, 70), px(10), draw::CARD, draw::BG);
-        draw::text(dc, fonts[SMALL], draw::MUTED, at(30, 60, 340, 16), DT_LEFT, "Now playing");
-        draw::text(dc, fonts[BOLD], if s.playing.is_some() { draw::TEXT } else { draw::MUTED }, at(30, 77, if s.progress.is_some() { 230 } else { 340 }, 20), DT_LEFT, &s.playing.map(|a| s.name(a)).unwrap_or("No game".into()));
+        look.card(c, at(14, 58, 352, 72), px);
+        draw::text(c.dc, fonts[SMALL], muted, at(28, 66, 324, 17), DT_LEFT, "Now playing");
+        draw::text(c.dc, fonts[BOLD], if s.playing.is_some() { text } else { muted }, at(28, 84, if s.progress.is_some() { 236 } else { 324 }, 20), DT_LEFT, &s.playing.map(|a| s.name(a)).unwrap_or("No game".into()));
         if let Some((done, total)) = s.progress.filter(|p| p.1 > 0) {
-            draw::text(dc, fonts[TEXT], draw::TEXT, at(264, 77, 106, 20), DT_RIGHT, &format!("{done} of {total}"));
-            draw::round(dc, at(30, 103, 340, 6), px(3), draw::LINE, draw::CARD);
-            draw::round(dc, at(30, 103, (340 * done.min(total) / total) as i32, 6), px(3), draw::GREEN, draw::CARD);
+            draw::text(c.dc, fonts[TEXT], muted, at(268, 84, 84, 20), DT_RIGHT, &format!("{done} of {total}"));
+            c.round(at(28, 111, 324, 6), px(3) as f32, Fill::solid(look.track));
+            c.round(at(28, 111, (324 * done.min(total) / total) as i32, 6), px(3) as f32, Fill::solid(look.accent));
         }
         let none = || "–".to_string();
-        let tiles = [("Games", s.totals.map(|t| sent::thousands(t.0 as u64))), ("Played", s.totals.map(|t| sent::hours(t.1))), ("Last two weeks", s.totals.map(|t| sent::hours(t.2)))];
+        let tiles = [("Games", s.totals.map(|t| sent::thousands(t.0 as u64))), ("Played", s.totals.map(|t| sent::hours(t.1))), ("Last 2 weeks", s.totals.map(|t| sent::hours(t.2)))];
         for (i, (name, v)) in tiles.into_iter().enumerate() {
-            let x = 16 + i as i32 * 126;
-            draw::round(dc, at(x, 132, 116, 56), px(10), draw::CARD, draw::BG);
-            draw::text(dc, fonts[SMALL], draw::MUTED, at(x + 12, 139, 96, 16), DT_LEFT, name);
-            draw::text(dc, fonts[BOLD], draw::TEXT, at(x + 12, 158, 96, 20), DT_LEFT, &v.unwrap_or_else(none));
+            let x = 14 + i as i32 * 121;
+            look.card(c, at(x, 140, 110, 54), px);
+            draw::text(c.dc, fonts[BOLD], text, at(x + 12, 148, 90, 20), DT_LEFT, &v.unwrap_or_else(none));
+            draw::text(c.dc, fonts[SMALL], muted, at(x + 12, 168, 94, 17), DT_LEFT, name);
         }
-        draw::text(dc, fonts[BOLD], draw::TEXT, at(16, 200, 368, 20), DT_LEFT, "Sent to the site");
+        look.card(c, at(14, 204, 352, 162), px);
+        draw::text(c.dc, fonts[TITLE_FONT], text, at(28, 212, 324, 20), DT_LEFT, "Sent to the site");
         if s.lines.is_empty() {
-            draw::text(dc, fonts[TEXT], draw::MUTED, at(16, 226, 368, 24), DT_LEFT, "Nothing yet");
+            draw::text(c.dc, fonts[TEXT], muted, at(28, 236, 324, 24), DT_LEFT, "Nothing yet");
         }
         for (i, l) in s.lines.iter().take(LINES).enumerate() {
-            let y = 224 + i as i32 * 28;
-            let colour = match l.what {
-                What::Playing(_) => draw::GREEN,
-                What::Stopped(_) => draw::MUTED,
-                What::Playtime(..) => draw::BLUE,
-                What::Changed(_) | What::Achievements(_) => draw::ACCENT,
+            let y = 236 + i as i32 * 24;
+            let dot = match l.what {
+                What::Playing(_) => look.green(),
+                What::Stopped(_) => look.muted,
+                What::Playtime(..) => look.blue(),
+                What::Changed(_) | What::Achievements(_) => look.accent,
             };
-            draw::round(dc, at(20, y + 10, 8, 8), px(4), colour, draw::BG);
+            c.round(at(28, y + 9, 7, 7), px(4) as f32, Fill::solid(dot));
             let times = if l.times > 1 { format!("  ×{}", l.times) } else { String::new() };
-            draw::text(dc, fonts[TEXT], draw::TEXT, at(38, y, 270, 28), DT_LEFT, &format!("{}{times}", s.say(&l.what)));
-            draw::text(dc, fonts[SMALL], draw::MUTED, at(312, y, 72, 28), DT_RIGHT, &l.at);
+            draw::text(c.dc, fonts[TEXT], text, at(44, y, 240, 24), DT_LEFT, &format!("{}{times}", s.say(&l.what)));
+            draw::text(c.dc, fonts[SMALL], muted, at(284, y, 68, 24), DT_RIGHT, &l.at);
         }
     });
+    look.card(c, at(14, 376, 352, 80), px);
+    c.round(rect(px(28), px(416), px(324), px(1).max(1)), 0.0, Fill::solid(look.line));
 }
 
-/// A button, or one of the two switches
-unsafe fn button(d: &DRAWITEMSTRUCT) {
-    let (id, fonts, r, dc) = (d.CtlID as usize, fonts(), d.rcItem, d.hDC);
-    let dpi = GetDpiForWindow(d.hwndItem).max(96) as i32;
-    let px = |n: i32| n * dpi / 96;
-    let back = CreateSolidBrush(draw::BG);
-    FillRect(dc, &r, back);
-    DeleteObject(back);
-    let focus = d.itemState & ODS_FOCUS != 0 && d.itemState & ODS_NOFOCUSRECT == 0;
-    let inside = RECT { left: r.left + px(1), top: r.top + px(1), right: r.right - px(1), bottom: r.bottom - px(1) };
-    let on = match id {
-        SENDS => Some(("Send data", keep::sends())),
-        STARTS => Some(("Start with Windows", win::starts_with_windows())),
+/// Is this switch on? None: it's another button
+fn switch(id: usize) -> Option<bool> {
+    match id {
+        SENDS => Some(keep::sends()),
+        STARTS => Some(win::starts_with_windows()),
         _ => None,
-    };
-    if let Some((label, on)) = on {
-        if focus {
-            draw::round(dc, r, px(8), draw::LINE, draw::BG);
-        }
-        let under = if focus { draw::LINE } else { draw::BG };
-        draw::text(dc, fonts[TEXT], draw::TEXT, RECT { left: r.left + px(6), ..r }, DT_LEFT, label);
-        let (w, h) = (px(36), px(20));
-        let (x, y) = (r.right - w - px(6), (r.top + r.bottom - h) / 2);
-        let track = if on { draw::ACCENT } else { draw::MUTED };
-        draw::round(dc, rect(x, y, w, h), h / 2, track, under);
-        let knob = h - px(6);
-        draw::round(dc, rect(if on { x + w - knob - px(3) } else { x + px(3) }, y + px(3), knob, knob), knob / 2, draw::BG, track);
-        return;
     }
-    let label = if id == CHECK { update::says() } else { BUTTONS.iter().filter(|b| b.0 == id).find(|b| b.2 != paired()).map_or("", |b| b.1) };
-    draw::round(dc, r, px(8), if focus { draw::ACCENT } else { draw::LINE }, draw::BG);
-    draw::round(dc, inside, px(7), if d.itemState & ODS_SELECTED != 0 { draw::LINE } else { draw::CARD }, if focus { draw::ACCENT } else { draw::LINE });
-    draw::text(dc, fonts[SMALL], draw::TEXT, inside, DT_CENTER, label);
+}
+
+/// A button, one of the switches, or the text with the code
+unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
+    let (id, fonts, look, px) = (d.CtlID as usize, fonts(), look::now(), scale(hwnd));
+    let mut on = d.rcItem; // where it is in the window
+    MapWindowPoints(d.hwndItem, hwnd, (&raw mut on).cast(), 2);
+    let Some(mut c) = BACK.with_borrow(|b| b.as_ref().and_then(|b| b.all.part(on))) else { return };
+    let r = rect(0, 0, c.w, c.h);
+    let inside = |x: i32, y: i32| RECT { left: x, top: y, right: r.right - x, bottom: r.bottom - y };
+    let [text, muted] = [look.text, look.muted].map(colour);
+    let (hover, pressed) = (HOVER.get() == d.hwndItem, d.itemState & ODS_SELECTED != 0);
+    let focus = d.itemState & ODS_FOCUS != 0 && d.itemState & ODS_NOFOCUSRECT == 0;
+    let round = px(look.ctl()) as f32;
+    // Over any background: a little of the text's colour
+    let veil = |much: f32| Fill { colour: look.text, top: much, low: much };
+    let lit = if pressed { 0.16 } else if hover { 0.1 } else { 0.0 };
+    let mut says = [0u16; 200];
+    let n = GetWindowTextW(d.hwndItem, says.as_mut_ptr(), says.len() as i32);
+    let says = String::from_utf16_lossy(&says[..n.max(0) as usize]);
+    let label = BUTTONS.iter().find(|b| b.0 == id && b.2.is_none_or(|w| w != paired())).map_or("", |b| b.1);
+    if let Some(on) = switch(id) {
+        c.round(r, round, veil(lit / 2.0));
+        draw::text(c.dc, fonts[TEXT], text, inside(px(8), 0), DT_LEFT, label);
+        let (w, h) = (px(36), px(20));
+        let (x, y) = (r.right - w - px(8), (r.bottom - h) / 2);
+        let (back, front) = if on { (look.accent, look.on_accent()) } else { (look.muted, look.bg) };
+        let track = if look.corners == Corners::Sharp { px(2) } else { h / 2 } as f32;
+        c.round(rect(x, y, w, h), track, Fill::solid(back));
+        let knob = h - px(6);
+        c.round(rect(if on { x + w - knob - px(3) } else { x + px(3) }, y + px(3), knob, knob), track, Fill::solid(front));
+    } else {
+        match id {
+            0 if d.hwndItem == APP.with_borrow(|a| a.as_ref().map_or(null_mut(), |a| a.code)) => draw::text(c.dc, fonts[CODE], text, r, DT_CENTER, &says),
+            0 => {
+                draw::lines(c.dc, fonts[TEXT], text, r, 2, &says);
+            }
+            ESC | MORE => {
+                c.round(r, round, veil(lit));
+                let ink = if hover { look.text } else { look.muted };
+                if id == MORE {
+                    for i in -1..=1 {
+                        let s = px(3);
+                        c.round(rect((r.right - s) / 2 + i * px(6), (r.bottom - s) / 2, s, s), s as f32, Fill::solid(ink));
+                    }
+                } else {
+                    c.cross(px(5) as f32, px(15) as f32 / 10.0, ink);
+                }
+            }
+            CHECK => {
+                c.round(r, round, veil(lit / 2.0));
+                draw::text(c.dc, fonts[SMALL], if hover { text } else { muted }, inside(px(6), 0), DT_CENTER, &format!("{} · {says}", env!("CARGO_PKG_VERSION")));
+            }
+            _ if id == SETTINGS && !paired() => {
+                c.round(r, round, Fill::solid(look.accent));
+                c.round(r, round, Fill { colour: look.on_accent(), top: lit, low: lit });
+                draw::text(c.dc, fonts[BUTTON], colour(look.on_accent()), r, DT_CENTER, label);
+            }
+            _ => {
+                c.round(r, round, veil(0.07 + lit));
+                c.ring(r, round, px(1) as f32, look.text, 0.1);
+                draw::text(c.dc, fonts[SMALL], text, inside(px(4), 0), DT_CENTER, label);
+            }
+        }
+    }
+    if focus {
+        c.ring(r, round, px(2) as f32, look.accent, 1.0);
+    }
+    BitBlt(d.hDC, d.rcItem.left, d.rcItem.top, c.w, c.h, c.dc, 0, 0, SRCCOPY);
+}
+
+/// Before the button itself: lights up under the mouse
+unsafe extern "system" fn hovered(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE if HOVER.get() != hwnd => {
+            HOVER.set(hwnd);
+            TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 });
+            InvalidateRect(hwnd, null(), 0);
+        }
+        WM_MOUSELEAVE => {
+            if HOVER.get() == hwnd {
+                HOVER.set(null_mut());
+            }
+            InvalidateRect(hwnd, null(), 0);
+        }
+        WM_ERASEBKGND => return 1,
+        _ => {}
+    }
+    DefSubclassProc(hwnd, msg, w, l)
 }
 
 fn ask(what: Ask) {
@@ -412,7 +566,14 @@ unsafe fn menu(hwnd: HWND) {
     if paired {
         let (o, sub) = (keep::overlay(), CreatePopupMenu()); // goes with the menu
         let into = |flags: u32, id: usize, label: &str| AppendMenuW(sub, flags, id, wide(label).as_ptr());
-        into(if overlay::open() { MF_STRING } else { MF_GRAYED }, OVERLAY_CLOSE, "Close");
+        let open = overlay::open();
+        let with_key = |label: &str, key: usize| format!("{label}\t{}", keys::name(key));
+        into(MF_STRING, OVERLAY_OPEN, &with_key(if open { "Close" } else { "Show" }, keys::SHOW));
+        let on = if open { MF_STRING } else { MF_GRAYED };
+        into(on, OVERLAY_DONE, &with_key("Mark what's at the top as done", keys::DONE));
+        into(on, OVERLAY_SKIP, &with_key("Skip what's at the top", keys::SKIP));
+        into(MF_STRING, OVERLAY_KEYS, "Shortcuts…");
+        into(MF_SEPARATOR, 0, "");
         into(tick(o.bare), OVERLAY_BARE, "Straight on the game, no window");
         into(if o.bare { MF_CHECKED | MF_GRAYED } else { tick(o.through) }, OVERLAY_THROUGH, "Let clicks through to the game");
         into(MF_SEPARATOR, 0, "");
@@ -442,6 +603,7 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
         ESC => {
             ShowWindow(hwnd, SW_HIDE);
         }
+        MORE => menu(hwnd),
         OPEN => open_window(hwnd),
         UNPAIR => ask(Ask::Unpair),
         SITE => open(&link::site()),
@@ -471,7 +633,10 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             APP.with_borrow(|a| a.as_ref().map(|a| a.checks.send(())));
             open_window(hwnd); // it says how it goes
         }
-        OVERLAY_CLOSE => overlay::close(),
+        OVERLAY_OPEN => overlay::toggle(),
+        OVERLAY_DONE => overlay::press("tick"),
+        OVERLAY_SKIP => overlay::press("skip"),
+        OVERLAY_KEYS => keys::open(hwnd),
         OVERLAY_THROUGH | OVERLAY_BARE | OVERLAY_SOUND | OVERLAY_BIG | OVERLAY_SIZE.. => {
             let mut o = keep::overlay();
             match id {
@@ -495,55 +660,57 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     match msg {
         ICON => match l as u32 {
             WM_RBUTTONUP => menu(hwnd),
+            // It was in front until this click: the click closes it
+            WM_LBUTTONUP if IsWindowVisible(hwnd) != 0 && (GetForegroundWindow() == hwnd || LEFT.get().is_some_and(|l| l.elapsed() < Duration::from_millis(500))) => {
+                ShowWindow(hwnd, SW_HIDE);
+            }
             WM_LBUTTONUP => open_window(hwnd),
             _ => {}
         },
         STATUS => {
             tray(hwnd, NIM_MODIFY);
             update(hwnd);
+            keys::update(hwnd, paired());
         }
         WM_TIMER => {
             if IsWindowVisible(hwnd) == 0 {
                 KillTimer(hwnd, 1);
             } else if paired() {
+                render(hwnd);
                 InvalidateRect(hwnd, null(), 0);
             }
         }
         WM_PAINT => {
             let mut p: PAINTSTRUCT = std::mem::zeroed();
             let dc = BeginPaint(hwnd, &mut p);
-            let mut r = rect(0, 0, 0, 0);
-            GetClientRect(hwnd, &mut r);
-            let mem = CreateCompatibleDC(dc); // drawn aside first, so nothing flickers
-            let bmp = CreateCompatibleBitmap(dc, r.right, r.bottom);
-            let old = SelectObject(mem, bmp);
-            paint(hwnd, mem);
-            BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
-            SelectObject(mem, old);
-            DeleteObject(bmp);
-            DeleteDC(mem);
+            if BACK.with_borrow(|b| b.is_none()) {
+                render(hwnd);
+            }
+            BACK.with_borrow(|b| b.as_ref().map(|b| BitBlt(dc, 0, 0, b.all.w, b.all.h, b.all.dc, 0, 0, SRCCOPY)));
             EndPaint(hwnd, &p);
         }
         WM_ERASEBKGND => return 1,
         WM_DRAWITEM => {
-            button(&*(l as *const DRAWITEMSTRUCT));
+            button(hwnd, &*(l as *const DRAWITEMSTRUCT));
             return 1;
         }
         WM_DPICHANGED => {
-            let r = &*(l as *const RECT);
-            SetWindowPos(hwnd, null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
             layout(hwnd);
             update(hwnd);
         }
+        WM_ACTIVATE => LEFT.set((w & 0xffff == 0).then(Instant::now)),
+        WM_NCHITTEST => return HTCAPTION as LRESULT, // the buttons get their own clicks
+        WM_NCLBUTTONDBLCLK | WM_NCRBUTTONDOWN => {}
+        WM_NCRBUTTONUP => menu(hwnd),
+        WM_MOVING => MOVED.set(true),
+        WM_SETTINGCHANGE => update(hwnd), // perhaps Windows went from dark to light
         SHOW => open_window(hwnd),
-        overlay::CHANGED => overlay::update(),
-        WM_COMMAND => chosen(hwnd, w & 0xffff),
-        WM_CTLCOLORSTATIC => {
-            SetTextColor(w as HDC, draw::TEXT);
-            SetBkColor(w as HDC, draw::BG);
-            SetDCBrushColor(w as HDC, draw::BG);
-            return GetStockObject(DC_BRUSH) as LRESULT;
+        overlay::CHANGED => {
+            overlay::update();
+            keys::update(hwnd, paired());
         }
+        WM_HOTKEY => keys::pressed(w),
+        WM_COMMAND => chosen(hwnd, w & 0xffff),
         WM_CLOSE => {
             ShowWindow(hwnd, SW_HIDE);
         }
