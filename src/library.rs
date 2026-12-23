@@ -68,7 +68,7 @@ fn fact(app: u32, c: &Node) -> Option<Value> {
 }
 
 // ---------- friends' activity ----------
-const DAYS: u64 = 90;
+pub const DAYS: u64 = 90;
 const AT_MOST: usize = 2000;
 
 /// What it was read from last time, so only what changed is read again

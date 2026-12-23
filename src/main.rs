@@ -14,6 +14,7 @@ mod library;
 mod link;
 mod look;
 mod mine;
+mod news;
 mod overlay;
 mod pages;
 mod sent;
