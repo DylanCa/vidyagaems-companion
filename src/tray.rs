@@ -10,7 +10,7 @@ use crate::look::{self, Corners, Look};
 use crate::pages::{self, Of, View, HOME};
 use crate::win::{self, wide};
 use crate::settings::{self, ROWS, TABS};
-use crate::{details, keep, mine, keys, overlay, update};
+use crate::{details, keep, mine, keys, overlay, traffic, update};
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::Sender;
@@ -97,7 +97,7 @@ struct App {
     tabs: [HWND; TABS.len()],
     rows: [HWND; ROWS.len()],
     pages: [HWND; pages::TABS.len()],
-    cards: [HWND; 3],
+    cards: [HWND; 4],
     choices: [HWND; settings::CHOICES],
     icons: [HICON; 2],
     taskbar: u32, // said when Explorer starts again: the icon is gone then
@@ -138,6 +138,8 @@ thread_local! {
     static BACK: RefCell<Option<Drawn>> = const { RefCell::new(None) };
     /// The look's fonts, as layout made them
     static WRITTEN: Cell<[usize; 2]> = const { Cell::new([0; 2]) };
+    /// pages::room(), as layout saw it
+    static ROOM: Cell<i32> = const { Cell::new(0) };
     /// The tab of the settings page, while that one is open
     static TAB_ON: Cell<Option<usize>> = const { Cell::new(None) };
     static PAGE_ON: Cell<usize> = const { Cell::new(HOME) };
@@ -249,6 +251,7 @@ pub fn start(asks: Sender<Ask>, checks: Sender<()>) -> isize {
 unsafe fn layout(hwnd: HWND) {
     let (px, look) = (scale(hwnd), look::now());
     WRITTEN.set(look.fonts);
+    ROOM.set(pages::room());
     let font = |size: i32, bold: bool| draw::font(look.fonts[1], px(size), bold);
     let title = draw::font(look.fonts[0], px(if look.fonts[0] == look.fonts[1] { 14 } else { 18 }), true); // the pixel font is small
     let new = [font(13, false), font(14, true), font(12, false), font(12, true), font(32, true), title];
@@ -259,7 +262,8 @@ unsafe fn layout(hwnd: HWND) {
         }
         MoveWindow(a.text, px(14), px(62), px(352), px(40), 1);
         MoveWindow(a.code, px(14), px(110), px(352), px(60), 1);
-        for (h, (.., [x, y, w, hh])) in a.buttons.iter().zip(BUTTONS) {
+        for (h, (.., on, [x, y, w, hh])) in a.buttons.iter().zip(BUTTONS) {
+            let y = if on.contains(&Home) && y > pages::UNLOCKED[1] { y + pages::room() } else { y };
             MoveWindow(*h, px(x), px(y), px(w), px(hh), 1);
         }
         let wide = 352 / TABS.len() as i32;
@@ -271,7 +275,7 @@ unsafe fn layout(hwnd: HWND) {
             MoveWindow(*h, px(x), px(58), px(wide), px(32), 1);
             x += wide;
         }
-        for (h, [x, y, w, hh]) in a.cards.iter().zip([pages::LATEST, pages::WEEK, pages::UNLOCKED]) {
+        for (h, [x, y, w, hh]) in a.cards.iter().zip([pages::LATEST, pages::WEEK, pages::UNLOCKED, pages::DATA_USE]) {
             MoveWindow(*h, px(x), px(y), px(w), px(hh), 1);
         }
     });
@@ -282,7 +286,7 @@ unsafe fn fit(hwnd: HWND) {
         return;
     }
     let px = scale(hwnd);
-    let (w, h) = (px(WIDTH), px(if page() != Code { HEIGHT } else { HEIGHT_CODE }));
+    let (w, h) = (px(WIDTH), px(if page() != Code { HEIGHT + pages::room() } else { HEIGHT_CODE }));
     let (mut is, mut icon) = (rect(0, 0, 0, 0), rect(0, 0, 0, 0));
     GetWindowRect(hwnd, &mut is);
     let known = Shell_NotifyIconGetRect(&NOTIFYICONIDENTIFIER { cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: hwnd, uID: 1, guidItem: std::mem::zeroed() }, &mut icon) == 0;
@@ -559,10 +563,10 @@ unsafe fn update(hwnd: HWND) {
         SetWindowTextW(h, wide(lang::of(label)).as_ptr());
         visible(h, matches!(page, Home | List));
     }
-    let said: [String; 3] = if page == Home { pages::home_says() } else { Default::default() };
+    let said: [String; 4] = if page == Home { pages::home_says() } else { Default::default() };
     for (h, said) in cards.into_iter().zip(said) {
         SetWindowTextW(h, wide(&said).as_ptr());
-        visible(h, page == Home);
+        visible(h, page == Home && (GetDlgCtrlID(h) as usize != CARDS + 3 || traffic::shown()));
     }
     // For screen readers: a row says what it's set to
     for h in buttons.into_iter().chain(all) {
@@ -571,7 +575,7 @@ unsafe fn update(hwnd: HWND) {
             SetWindowTextW(h, wide(&tr!("{0}: {1}", r.label(), on)).as_ptr());
         }
     }
-    if WRITTEN.get() != look::now().fonts {
+    if WRITTEN.get() != look::now().fonts || ROOM.get() != pages::room() {
         layout(hwnd);
     }
     fit(hwnd);
@@ -732,7 +736,7 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
                 }
                 draw::text(c.dc, fonts[BUTTON], if on { colour(look.on_accent()) } else if hover { text } else { muted }, r, DT_CENTER, lang::of(pages::TABS[id - PAGES].0));
             }
-            _ if (CARDS..CARDS + 3).contains(&id) => c.round(r, px(look.radius()) as f32, veil(lit / 2.0)),
+            _ if (CARDS..CARDS + 4).contains(&id) => c.round(r, px(look.radius()) as f32, veil(lit / 2.0)),
             CHECK => {
                 c.round(r, round, veil(lit / 2.0));
                 draw::text(c.dc, fonts[SMALL], if hover { text } else { muted }, inside(px(6), 0), DT_CENTER, &format!("{} · {says}", env!("CARGO_PKG_VERSION")));
@@ -874,6 +878,7 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
         }
         _ if id == CARDS + 1 => open_view(hwnd, Of::Stats),
         _ if id == CARDS + 2 => chosen(hwnd, PAGES + pages::ACHIEVEMENTS),
+        _ if id == CARDS + 3 => open_view(hwnd, Of::DataUse),
         OPEN => open_window(hwnd),
         UNPAIR if !sure => {
             UNPAIRING.set(Some(Instant::now()));

@@ -1,5 +1,5 @@
 // The Vidyagaems helper: reads Steam's files on this PC (steam.rs, sessions.rs, library.rs) and tells the site what they say (link.rs), from an icon
-// beside the clock. Its window (tray.rs) shows what this PC knows about your games (mine.rs) and a log of what was sent (sent.rs). It can show the step of your guide over a game (overlay.rs), with three shortcuts (keys.rs). It reads no other files, writes none but its key and
+// beside the clock. Its window (tray.rs) shows what this PC knows about your games (mine.rs) and a log of what was sent (sent.rs), and how much data that was (traffic.rs). It can show the step of your guide over a game (overlay.rs), with three shortcuts (keys.rs). It reads no other files, writes none but its key and
 // settings (keep.rs) and its own updates (update.rs), and needs no administrator.
 //   --quiet    started with Windows: no window when this PC isn't paired
 //   --updated  an update just started it
@@ -23,6 +23,7 @@ mod sent;
 mod sessions;
 mod settings;
 mod steam;
+mod traffic;
 mod tray;
 mod update;
 mod vdf;
@@ -54,6 +55,7 @@ fn main() {
     let (asks, asked) = std::sync::mpsc::channel();
     let (check, checks) = std::sync::mpsc::channel();
     look::start();
+    traffic::start();
     let hwnd = tray::start(asks, check);
     look::owner(hwnd);
     overlay::start(hwnd);
@@ -65,4 +67,5 @@ fn main() {
         unsafe { PostMessageW(hwnd as _, tray::SHOW, 0, 0) };
     }
     tray::wait(hwnd);
+    traffic::save();
 }

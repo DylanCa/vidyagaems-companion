@@ -27,19 +27,25 @@ use crate::sent::{self, Held};
 use crate::sessions::{self, Session};
 use crate::steam::{self, Achievements, Steam};
 use crate::keep::{self, Kind};
+use crate::traffic::{self, Counted};
 use crate::{tray, win};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::net::TcpStream;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
-use tungstenite::client::IntoClientRequest;
+use tungstenite::client::{uri_mode, IntoClientRequest};
+use tungstenite::error::UrlError;
 use tungstenite::error::Error;
-use tungstenite::stream::MaybeTlsStream;
+use tungstenite::handshake::client::Request;
+use tungstenite::handshake::HandshakeError;
+use tungstenite::stream::{MaybeTlsStream, Mode};
 use tungstenite::{Message, WebSocket};
 
-type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
+type Socket = WebSocket<MaybeTlsStream<Counted>>;
 
+/// Addresses the site may send us on to
+const MOVES: usize = 3;
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// How long a shortcut waits at most
 const WAKE: Duration = Duration::from_millis(300);
@@ -162,16 +168,46 @@ fn open(key: Option<&str>) -> Result<Socket, Error> {
     if let Some(v) = key.and_then(|k| format!("Bearer {k}").parse().ok()) {
         request.headers_mut().insert("Authorization", v);
     }
-    let (mut ws, _) = tungstenite::connect(request)?;
+    traffic::opened();
+    let mut ws = connect(request)?;
     let tcp = match ws.get_ref() {
-        MaybeTlsStream::Plain(s) => s,
-        MaybeTlsStream::NativeTls(s) => s.get_ref(),
+        MaybeTlsStream::Plain(s) => &s.0,
+        MaybeTlsStream::NativeTls(s) => &s.get_ref().0,
         _ => return Err(Error::ConnectionClosed),
     };
     tcp.set_read_timeout(Some(WAKE))?;
     tcp.set_write_timeout(Some(Duration::from_secs(20)))?;
     say(&mut ws, json!({ "t": "hello", "pc": std::env::var("COMPUTERNAME").unwrap_or_default(), "app": env!("CARGO_PKG_VERSION") }))?;
     Ok(ws)
+}
+
+/// As tungstenite::connect does it, but over a connection that's counted
+fn connect(mut request: Request) -> Result<Socket, Error> {
+    for _ in 0..MOVES {
+        match connect_once(request.clone()) {
+            Err(Error::Http(r)) if r.status().is_redirection() => match r.headers().get("Location").and_then(|l| l.to_str().ok()?.parse().ok()) {
+                Some(to) => *request.uri_mut() = to,
+                None => return Err(Error::Http(r)),
+            },
+            done => return done,
+        }
+    }
+    connect_once(request)
+}
+fn connect_once(request: Request) -> Result<Socket, Error> {
+    let uri = request.uri();
+    let host = uri.host().ok_or(Error::Url(UrlError::NoHostName))?.trim_matches(['[', ']']);
+    let port = uri.port_u16().unwrap_or(match uri_mode(uri)? {
+        Mode::Plain => 80,
+        Mode::Tls => 443,
+    });
+    let tcp = TcpStream::connect((host, port))?;
+    tcp.set_nodelay(true)?;
+    match tungstenite::client_tls(request, Counted(tcp)) {
+        Ok((ws, _)) => Ok(ws),
+        Err(HandshakeError::Failure(e)) => Err(e),
+        Err(HandshakeError::Interrupted(_)) => Err(Error::ConnectionClosed),
+    }
 }
 
 /// Uninstalled: the site takes this PC off your list. Without internet it stays there, until it's removed on the site
@@ -193,15 +229,33 @@ fn bye(key: &str) -> Result<(), Error> {
 }
 
 fn say(ws: &mut Socket, m: Value) -> Result<(), Error> {
-    ws.send(Message::text(m.to_string()))
+    let asks = match m["t"].as_str() {
+        Some("hello") => Some("hello"),
+        Some("games" | "played") => Some("games"),
+        Some("friends") => Some("friends"),
+        _ => None, // the site doesn't answer
+    };
+    ws.send(Message::text(m.to_string()))?;
+    if let Some(what) = asks {
+        traffic::asks(what);
+    }
+    Ok(())
 }
 
 /// The site's next message. Ok(None): nothing within WAKE
 fn listen(ws: &mut Socket, heard: &mut Instant) -> Result<Option<Value>, Error> {
-    match ws.read() {
+    let read = ws.read();
+    traffic::alive();
+    match read {
         Ok(m) => {
             *heard = Instant::now();
-            Ok(m.to_text().ok().and_then(|t| serde_json::from_str(t).ok()))
+            let m: Option<Value> = m.to_text().ok().and_then(|t| serde_json::from_str(t).ok());
+            match m.as_ref().and_then(|m| m["t"].as_str()) {
+                Some("hello" | "code") => traffic::answered("hello"),
+                Some("have") => ["games", "friends"].into_iter().filter(|w| m.as_ref().is_some_and(|m| m.get(w).is_some())).for_each(traffic::answered),
+                _ => {}
+            }
+            Ok(m)
         }
         Err(Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
             if heard.elapsed() > SILENT {
@@ -271,6 +325,9 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
                     tray::speak(look::window());
                 }
                 keep::set_per_game(m["perGame"] == true);
+                if traffic::show(m["dataUse"] == true) {
+                    tray::changed(look::window());
+                }
                 overlay::connected(true);
             }
             Some("have") if mine.is_some() => {

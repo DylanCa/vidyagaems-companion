@@ -4,7 +4,7 @@
 // Someone who can change the release but doesn't have the private key can't get anything installed.
 // A helper built by hand has no KEY and never updates itself.
 use crate::lang::{self, text};
-use crate::{keep, overlay, sent, tray, win};
+use crate::{keep, overlay, sent, traffic, tray, win};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -90,8 +90,10 @@ pub fn run(hwnd: isize, mut updated: bool, checks: Receiver<()>) {
 fn newer() -> Result<Option<PathBuf>, Offline> {
     let Some(key) = KEY.and_then(bytes) else { return Ok(None) };
     let told = win::download(&format!("{FROM}/latest/download/update.txt"), 1000).ok_or(Offline)?;
+    traffic::update(told.len());
     let Some(new) = signed(&key, &String::from_utf8_lossy(&told), env!("CARGO_PKG_VERSION")) else { return Ok(None) };
     let got = win::download(&format!("{FROM}/download/v{0}/Vidyagaems-Helper-{0}-Setup.exe", new.version), MAX_SIZE).ok_or(Offline)?;
+    traffic::update(got.len());
     if sha256(&got).as_ref() != Some(&new.sha256) {
         return Ok(None);
     }
