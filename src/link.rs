@@ -15,7 +15,7 @@
 //                                                              recap   the lines to show when a game closed
 //   bye     unpaired here                                   icon    a small picture for it
 //                                                               look    the colours of our window, as picked on the site (look.rs)
-// The site can't change anything else here: the settings are only in our window and menu (tray.rs).
+// The site can't change anything else here: the settings are only in our window (tray.rs).
 // While "send data" is off, or when Steam is signed in to another account than the paired one, the site is only told that Steam isn't running.
 use crate::library::{self, Friends};
 use crate::look;

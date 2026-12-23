@@ -1,5 +1,5 @@
 // The overlay: the step of your guide you're at, in a small window that stays above the game. The site sends its text, once it's
-// opened there or here (a shortcut, the menu); × closes it. Windows draws it over the screen: the game itself is never touched, so a game in
+// opened there or here (a shortcut, our window, the icon); × closes it. Windows draws it over the screen: the game itself is never touched, so a game in
 // exclusive fullscreen covers it. It never takes the keyboard from the game.
 // Something you unlock shows big for some seconds, in a second window. Both are only as large as what they show, also without
 // their background: a window as large as the screen would cost the game more.
@@ -561,7 +561,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             }
         }
         WM_RBUTTONUP | WM_NCRBUTTONUP => {
-            PostMessageW(OWNER.load(Ordering::Relaxed) as HWND, tray::ICON, 0, WM_RBUTTONUP as LPARAM);
+            PostMessageW(OWNER.load(Ordering::Relaxed) as HWND, WM_COMMAND, tray::OVERLAY_SETTINGS, 0);
         }
         WM_NCLBUTTONDBLCLK | WM_NCRBUTTONDOWN => {} // else Windows waits for the button itself, and we never hear it go up
         WM_EXITSIZEMOVE => {

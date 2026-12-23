@@ -1,30 +1,20 @@
 // Keyboard shortcuts for the overlay: show or hide it, mark what's at the top as done, skip it. Windows tells us when one of these
 // three is pressed (RegisterHotKey) and nothing about any other key: we don't listen to the keyboard. The last two are only taken while
-// the overlay is open. Changed or turned off in a small window, from the menu.
-use crate::draw::{self, rect};
-use crate::win::wide;
+// the overlay is open. Changed or turned off on the settings page.
 use crate::{keep, overlay};
 use std::cell::Cell;
-use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::*;
-use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use std::ptr::null_mut;
+use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::UI::Controls::{HOTKEYF_ALT, HOTKEYF_CONTROL, HOTKEYF_EXT, HOTKEYF_SHIFT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const SHOW: usize = 0;
 pub const DONE: usize = 1;
 pub const SKIP: usize = 2;
-const DOES: [&str; 3] = ["Show or hide the overlay", "Mark what's at the top as done", "Skip what's at the top"];
-const CLASS: &str = "VidyagaemsKeys";
-const CLEAR: usize = 10; // and the next ones: the "Off" buttons
-const BOX: usize = 20; // and the next ones: where a shortcut is typed
 
 thread_local! {
     static OWNER: Cell<HWND> = const { Cell::new(null_mut()) };
-    static WINDOW: Cell<HWND> = const { Cell::new(null_mut()) };
+    static WAITING: Cell<Option<usize>> = const { Cell::new(None) };
     /// Registered with Windows now, 0 for none
     static TAKEN: Cell<[u16; 3]> = const { Cell::new([0; 3]) };
 }
@@ -54,7 +44,7 @@ fn said(key: u16) -> String {
 /// Takes the shortcuts that count now, on the main window's thread
 pub unsafe fn update(owner: HWND, paired: bool) {
     OWNER.set(owner);
-    let on = |i: usize| paired && WINDOW.get().is_null() && (i == SHOW || overlay::open());
+    let on = |i: usize| paired && WAITING.get().is_none() && (i == SHOW || overlay::open());
     let (old, keys) = (TAKEN.get(), keep::keys());
     let now = [SHOW, DONE, SKIP].map(|i| if on(i) { keys[i] } else { 0 });
     if old == now {
@@ -80,104 +70,56 @@ pub fn pressed(which: usize) {
     }
 }
 
-// ---------- the window to change them ----------
-const WIDTH: i32 = 440;
-const HEIGHT: i32 = 196;
-const ROW: i32 = 44;
-
-pub unsafe fn open(owner: HWND) {
-    if WINDOW.get().is_null() {
-        let icc = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_HOTKEY_CLASS };
-        InitCommonControlsEx(&icc);
-        let (class, inst) = (wide(CLASS), GetModuleHandleW(null()));
-        let wc = WNDCLASSW { lpfnWndProc: Some(window), hInstance: inst, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
-        RegisterClassW(&wc);
-        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-        let hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, class.as_ptr(), wide("Overlay shortcuts").as_ptr(), style, CW_USEDEFAULT, CW_USEDEFAULT, 0, 0, null_mut(), null_mut(), inst, null());
-        if hwnd.is_null() {
-            return;
-        }
-        WINDOW.set(hwnd);
-        update(owner, true); // none while it's open: else we'd take what is typed here
-        let dpi = GetDpiForWindow(hwnd).max(96);
-        let px = |n: i32| n * dpi as i32 / 96;
-        let mut size = rect(0, 0, px(WIDTH), px(HEIGHT));
-        AdjustWindowRectExForDpi(&mut size, style, 0, WS_EX_CONTROLPARENT, dpi);
-        SetWindowPos(hwnd, null_mut(), 0, 0, size.right - size.left, size.bottom - size.top, SWP_NOMOVE | SWP_NOZORDER);
-        let font = CreateFontW(-px(14), 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, CLEARTYPE_QUALITY as u32, 0, wide("Segoe UI").as_ptr());
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, font as isize);
-        let child = |class: *const u16, label: &str, style: u32, id: usize, r: RECT| {
-            let h = CreateWindowExW(0, class, wide(label).as_ptr(), WS_CHILD | WS_VISIBLE | style, r.left, r.top, r.right - r.left, r.bottom - r.top, hwnd, id as HMENU, inst, null());
-            SendMessageW(h, WM_SETFONT, font as WPARAM, 1);
-            h
-        };
-        for (i, key) in keep::keys().into_iter().enumerate() {
-            let y = px(16 + i as i32 * ROW);
-            let h = child(HOTKEY_CLASS, DOES[i], WS_TABSTOP | WS_BORDER, BOX + i, rect(px(222), y, px(140), px(26)));
+// ---------- changing them, on the settings page ----------
+/// The shortcut that waits for its keys, if one does
+pub fn waiting() -> Option<usize> {
+    WAITING.get()
+}
+/// None are taken meanwhile: else we'd never see what is typed. Call `update` after it
+pub fn wait_for(which: Option<usize>) {
+    WAITING.set(which);
+}
+/// A key while one waits. True: that's over
+pub unsafe fn typed(key: VIRTUAL_KEY, l: LPARAM) -> bool {
+    let Some(which) = WAITING.get() else { return false };
+    let held = |k: VIRTUAL_KEY| GetKeyState(k as i32) < 0;
+    let Some(new) = shortcut(key, held(VK_SHIFT), held(VK_CONTROL), held(VK_MENU), l >> 24 & 1 != 0) else { return false };
+    if key != VK_ESCAPE {
+        let mut keys = keep::keys();
+        keys[which] = new;
+        keep::set_keys(keys);
+    }
+    WAITING.set(None);
+    true
+}
+/// None: the key is still to come. 0: off
+fn shortcut(key: VIRTUAL_KEY, shift: bool, ctrl: bool, alt: bool, more: bool) -> Option<u16> {
+    match key {
+        VK_SHIFT | VK_CONTROL | VK_MENU | VK_LWIN | VK_RWIN => None,
+        VK_BACK | VK_DELETE | VK_ESCAPE if !shift && !ctrl && !alt => Some(0),
+        _ => {
             // A key alone, or with Shift, is one the game needs
-            SendMessageW(h, HKM_SETRULES, (HKCOMB_NONE | HKCOMB_S) as WPARAM, (HOTKEYF_CONTROL | HOTKEYF_SHIFT) as LPARAM);
-            SendMessageW(h, HKM_SETHOTKEY, key as WPARAM, 0);
-            child(wide("BUTTON").as_ptr(), "Off", WS_TABSTOP, CLEAR + i, rect(px(372), y, px(52), px(26)));
+            let (shift, ctrl) = if ctrl || alt { (shift, ctrl) } else { (true, true) };
+            let held = [(shift, HOTKEYF_SHIFT), (ctrl, HOTKEYF_CONTROL), (alt, HOTKEYF_ALT), (more, HOTKEYF_EXT)];
+            Some(key & 0xff | (held.into_iter().filter(|h| h.0).fold(0, |all, h| all | h.1) as u16) << 8)
         }
-        ShowWindow(hwnd, SW_SHOWNORMAL);
     }
-    SetForegroundWindow(WINDOW.get());
 }
-
-unsafe fn typed(hwnd: HWND, i: usize) -> u16 {
-    SendMessageW(GetDlgItem(hwnd, (BOX + i) as i32), HKM_GETHOTKEY, 0, 0) as u16
-}
-/// Why a shortcut can't work, if so
-unsafe fn trouble(hwnd: HWND, keys: [u16; 3]) -> Option<String> {
-    for (i, key) in keys.into_iter().enumerate().filter(|k| k.1 != 0) {
-        if keys[..i].contains(&key) {
-            return Some(format!("{} is there twice", said(key)));
-        }
-        if !take(hwnd, i, key) {
-            return Some(format!("Another program has {}", said(key)));
-        }
-        UnregisterHotKey(hwnd, i as i32);
+/// For its row: its keys, or why they can't work
+pub fn says(which: usize) -> String {
+    if WAITING.get() == Some(which) {
+        return "Press the keys…".into();
     }
-    None
-}
-
-unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    match msg {
-        WM_PAINT => {
-            let mut p: PAINTSTRUCT = std::mem::zeroed();
-            let dc = BeginPaint(hwnd, &mut p);
-            let dpi = GetDpiForWindow(hwnd).max(96) as i32;
-            let px = |n: i32| n * dpi / 96;
-            let font = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as HFONT;
-            let back = CreateSolidBrush(draw::BG);
-            FillRect(dc, &rect(0, 0, px(WIDTH), px(HEIGHT)), back);
-            DeleteObject(back);
-            for (i, does) in DOES.into_iter().enumerate() {
-                draw::text(dc, font, draw::TEXT, rect(px(16), px(16 + i as i32 * ROW), px(200), px(26)), DT_LEFT, does);
-            }
-            let (colour, line) = trouble(hwnd, keep::keys()).map_or((draw::MUTED, "Click a box, then press the keys".to_string()), |t| (draw::YELLOW, t));
-            draw::text(dc, font, colour, rect(px(16), px(154), px(WIDTH - 32), px(26)), DT_LEFT, &line);
-            EndPaint(hwnd, &p);
-        }
-        WM_COMMAND => {
-            let (id, what) = (w & 0xffff, (w >> 16) as u32);
-            if (CLEAR..CLEAR + 3).contains(&id) {
-                SendMessageW(GetDlgItem(hwnd, (id - CLEAR + BOX) as i32), HKM_SETHOTKEY, 0, 0);
-            }
-            if (CLEAR..CLEAR + 3).contains(&id) || what == EN_CHANGE {
-                // Only Ctrl so far, say: the key is still to come
-                keep::set_keys([0, 1, 2].map(|i| Some(typed(hwnd, i)).filter(|k| k & 0xff != 0).unwrap_or(0)));
-                InvalidateRect(hwnd, null(), 0);
-            }
-        }
-        WM_DESTROY => {
-            WINDOW.set(null_mut());
-            DeleteObject(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as HGDIOBJ);
-            update(OWNER.get(), true);
-        }
-        _ => return DefWindowProcW(hwnd, msg, w, l),
+    let keys = keep::keys();
+    let (key, owner) = (keys[which], OWNER.get());
+    if key == 0 {
+        return "Off".into();
     }
-    0
+    if keys[..which].contains(&key) {
+        return format!("{} is there twice", said(key));
+    }
+    let ours = TAKEN.get()[which] == key || unsafe { take(owner, which, key) && UnregisterHotKey(owner, which as i32) != 0 };
+    if ours { said(key) } else { format!("Another program has {}", said(key)) }
 }
 
 #[cfg(test)]
@@ -189,5 +131,15 @@ mod tests {
         assert_eq!(parts(0x0378), (0x78, MOD_CONTROL | MOD_SHIFT));
         assert_eq!(parts(0x0441), (0x41, MOD_ALT));
         assert_eq!((said(0), said(0x0378)), (String::new(), "Ctrl+Shift+F9".to_string()));
+    }
+
+    #[test]
+    fn makes_a_shortcut_of_what_is_typed() {
+        assert_eq!(shortcut(VK_CONTROL, false, true, false, false), None);
+        assert_eq!(shortcut(VK_F9, true, true, false, false), Some(0x0378));
+        assert_eq!(shortcut(VK_F9, false, false, false, false), Some(0x0378)); // alone: with Ctrl and Shift
+        assert_eq!(shortcut(VK_A, false, false, true, false), Some(0x0441));
+        assert_eq!(shortcut(VK_DELETE, false, false, false, true), Some(0));
+        assert_eq!(shortcut(VK_DELETE, false, true, false, true), Some(0x0a2e));
     }
 }
