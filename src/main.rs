@@ -27,6 +27,7 @@ mod traffic;
 mod tray;
 mod update;
 mod vdf;
+mod visit;
 mod win;
 
 use std::ptr::null;

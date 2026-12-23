@@ -96,7 +96,7 @@ impl Popup {
 }
 impl Tile {
     /// Each dot as "xxxyyyrrggbbaa"
-    fn from(v: &Value) -> Option<Tile> {
+    pub fn from(v: &Value) -> Option<Tile> {
         let side = v["side"].as_u64().filter(|s| (1..=1024).contains(s))? as usize;
         let mut dots = vec![[0; 4]; side * side];
         for d in v["dots"].as_str().filter(|d| d.is_ascii())?.as_bytes().chunks_exact(14) {
