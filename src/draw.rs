@@ -60,6 +60,32 @@ pub unsafe fn text(dc: HDC, font: HFONT, colour: COLORREF, mut r: RECT, how: DRA
     SelectObject(dc, old);
 }
 
+/// Text over at most `most` lines, from the top of `r`. How high it is
+pub unsafe fn lines(dc: HDC, font: HFONT, colour: COLORREF, r: RECT, most: i32, s: &str) -> i32 {
+    let (s, how) = (wide(s), DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX);
+    let old = SelectObject(dc, font);
+    SetTextColor(dc, colour);
+    SetBkMode(dc, TRANSPARENT as i32);
+    let mut line: TEXTMETRICW = std::mem::zeroed();
+    GetTextMetricsW(dc, &mut line);
+    let mut need = r;
+    DrawTextW(dc, s.as_ptr(), -1, &mut need, how | DT_CALCRECT);
+    let high = (need.bottom - r.top).min(line.tmHeight * most);
+    DrawTextW(dc, s.as_ptr(), -1, &mut RECT { bottom: r.top + high, ..r }, how);
+    SelectObject(dc, old);
+    high
+}
+
+/// A picture of `side` × `side` dots (red, green, blue), made to fit
+pub unsafe fn icon_rgb(dc: HDC, r: RECT, rgb: &[u8], side: i32) {
+    let px: Vec<[u8; 4]> = rgb.chunks_exact(3).map(|c| [c[2], c[1], c[0], 0]).collect();
+    let mut head: BITMAPINFO = std::mem::zeroed();
+    head.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: side, biHeight: -side, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
+    SetStretchBltMode(dc, HALFTONE);
+    SetBrushOrgEx(dc, 0, 0, null_mut());
+    StretchDIBits(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, 0, 0, side, side, px.as_ptr().cast(), &head, DIB_RGB_COLORS, SRCCOPY);
+}
+
 /// Our icon (assets/icon.ico) with a dot in its corner. The caller destroys it
 pub unsafe fn icon(size: i32, dot: COLORREF) -> HICON {
     let plain = LoadImageW(GetModuleHandleW(null()), 1 as *const u16, IMAGE_ICON, size, size, 0);
