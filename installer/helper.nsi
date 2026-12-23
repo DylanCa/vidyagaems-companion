@@ -71,20 +71,13 @@ Section Uninstall
   nsExec::Exec 'taskkill /F /IM vidyagaems-helper.exe'
   Pop $0
   Sleep 500
+  nsExec::Exec /TIMEOUT=10000 '"$INSTDIR\vidyagaems-helper.exe" --leave' ; an update doesn't come here
+  Pop $0
   Delete "$INSTDIR\vidyagaems-helper.exe"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${NAME}.lnk"
-  Delete "$APPDATA\${NAME}\key"
-  Delete "$APPDATA\${NAME}\paused"
-  Delete "$APPDATA\${NAME}\no-updates"
-  Delete "$APPDATA\${NAME}\overlay"
-  Delete "$APPDATA\${NAME}\keys"
-  Delete "$APPDATA\${NAME}\times"
-  Delete "$APPDATA\${NAME}\friends"
-  Delete "$APPDATA\${NAME}\no-recap"
-  Delete "$APPDATA\${NAME}\opens"
-  RMDir "$APPDATA\${NAME}"
+  RMDir /r "$APPDATA\${NAME}" ; only what the helper keeps (src/keep.rs)
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${NAME}"
   DeleteRegKey HKCU "${UNINSTALL}"
 SectionEnd
