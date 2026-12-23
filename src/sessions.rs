@@ -5,7 +5,8 @@
 //   in the game    looked at here every two seconds while a game runs: is the window in front the game's (only yes or no, never
 //                  what it is instead), and has the mouse, keyboard or controller been touched lately
 // The second part, and when "Send data" was off, are kept in keep.rs's "times". What was played while it was off is never sent.
-use crate::{keep, win};
+use crate::keep::{self, Kind};
+use crate::win;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -311,10 +312,11 @@ pub fn run() {
             if games.news(&logs, "gameprocess_log", |l| a.log.read(l, &win::unix)) {
                 people.news(&logs, "connection_log", |l| a.accounts.read(l, &win::unix));
             }
-            let sends = keep::sends();
-            a.times.sends(sends, now, keep::paused_at());
+            let off = keep::sessions_off();
+            let sends = off.is_none();
+            a.times.sends(sends, now, off);
             let plays = (sends && reg.running && reg.account != 0 && reg.app != 0).then_some((reg.account, reg.app));
-            let front = plays.and_then(|p| a.log.running.get(&p.1)).filter(|r| !r.pids.is_empty()).map(|r| r.pids.contains(&win::pid_in_front()));
+            let front = plays.filter(|_| keep::kind(Kind::Times)).and_then(|p| a.log.running.get(&p.1)).filter(|r| !r.pids.is_empty()).map(|r| r.pids.contains(&win::pid_in_front()));
             let went_on = a.times.now;
             a.times.look(now, plays, front, if front.is_some() { win::idle(AWAY_AFTER) } else { 0 });
             if a.log.over.len() != before || (went_on && !a.times.now) {

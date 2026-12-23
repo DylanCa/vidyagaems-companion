@@ -56,7 +56,8 @@ const OVERLAY_OPEN: usize = 21; // or close
 const OVERLAY_DONE: usize = 27;
 const OVERLAY_SKIP: usize = 28;
 pub const OVERLAY_KEYS: usize = 29;
-pub const FRIENDS: usize = 40;
+pub const KINDS: usize = 60; // and the next ones, as in keep::KINDS
+const CHOOSE: usize = 40;
 pub const RECAPS: usize = 41;
 pub const OPENS: usize = 50; // and the next ones, as in keep::OPENS
 pub const OVERLAY_THROUGH: usize = 22;
@@ -124,8 +125,9 @@ const BUTTONS: [(usize, &str, &[Page], [i32; 4]); 9] = [
     (GEAR, "Settings", &[Code, Main], [306, 13, 28, 28]),
     (ESC, "Close", &[Code, Main, Settings, Details], [338, 13, 28, 28]),
 ];
-/// How high a row of the settings page is
+/// How high a row of the settings page is, and one with a note
 const ROW: i32 = 38;
+const ROW_NOTED: i32 = 44;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -193,6 +195,9 @@ fn page() -> Page {
 /// Where the first row is: under the tabs, which are for a paired PC
 fn row_at() -> i32 {
     if paired() { 104 } else { 62 }
+}
+fn row_high() -> i32 {
+    if tab().0 == settings::DATA { ROW_NOTED } else { ROW }
 }
 /// The tab, and its rows
 fn tab() -> (usize, Vec<&'static settings::Row>) {
@@ -439,17 +444,17 @@ unsafe fn update(hwnd: HWND) {
         if id == CHECK {
             SetWindowTextW(h, wide(update::says()).as_ptr());
         }
-        let here = pages.contains(&page) && (id != CHECK || pages.contains(&Main) == paired()); // there are two of that one
+        let here = pages.contains(&page) && (id != CHECK || page != Settings || tab().0 != settings::DATA) && (id != CHECK || pages.contains(&Main) == paired()); // there are two of that one
         visible(h, here && (![SETTINGS, COPY].contains(&id) || page == Main || !code.is_empty()));
     }
     for h in tabs {
         visible(h, page == Settings && paired());
     }
-    let (px, rows) = (scale(hwnd), tab().1);
+    let (px, rows, high) = (scale(hwnd), tab().1, row_high());
     for (h, r) in all.into_iter().zip(&ROWS) {
         let at = rows.iter().position(|o| o.id == r.id);
         if let Some(i) = at {
-            MoveWindow(h, px(20), px(row_at() + i as i32 * ROW), px(340), px(ROW), 0);
+            MoveWindow(h, px(20), px(row_at() + i as i32 * high), px(340), px(high), 0);
         }
         visible(h, page == Settings && at.is_some());
         EnableWindow(h, settings::works(r.id, paired()) as i32);
@@ -506,10 +511,13 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
     let page = page();
     if page == Settings {
         draw::text(c.dc, fonts[TITLE_FONT], text, at(48, 13, 280, 28), DT_LEFT, "Settings");
-        let rows = tab().1.len() as i32;
-        look.card(c, at(14, row_at() - 4, 352, rows * ROW + 8), px);
+        let (rows, high) = (tab().1.len() as i32, row_high());
+        look.card(c, at(14, row_at() - 4, 352, rows * high + 8), px);
         for i in 1..rows {
-            c.round(rect(px(28), px(row_at() + i * ROW), px(324), px(1).max(1)), 0.0, Fill::solid(look.line));
+            c.round(rect(px(28), px(row_at() + i * high), px(324), px(1).max(1)), 0.0, Fill::solid(look.line));
+        }
+        if tab().0 == settings::DATA {
+            draw::lines(c.dc, fonts[SMALL], muted, at(22, row_at() + rows * high + 9, 336, 34), 2, "Off means it isn't sent from now on. To delete what was sent before: on the site, in Settings › Account.");
         }
         if paired() {
             c.round(at(14, 58, 352, 32), px(look.ctl()) as f32, Fill { colour: look.text, top: 0.07, low: 0.07 });
@@ -533,7 +541,7 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
     sent::with(|s| {
         look.card(c, at(14, 58, 352, 72), px);
         draw::text(c.dc, fonts[SMALL], muted, at(28, 66, 324, 17), DT_LEFT, "Now playing");
-        draw::text(c.dc, fonts[BOLD], if s.playing.is_some() { text } else { muted }, at(28, 84, if s.progress.is_some() { 236 } else { 324 }, 20), DT_LEFT, &s.playing.map(|a| s.name(a)).unwrap_or("No game".into()));
+        draw::text(c.dc, fonts[BOLD], if s.playing.is_some() { text } else { muted }, at(28, 84, if s.progress.is_some() { 236 } else { 324 }, 20), DT_LEFT, &s.playing.map(|a| s.name(a)).unwrap_or(if keep::kind(keep::Kind::Game) { "No game" } else { "Not sent" }.into()));
         if let Some((done, total)) = s.progress.filter(|p| p.1 > 0) {
             draw::text(c.dc, fonts[TEXT], muted, at(268, 84, 84, 20), DT_RIGHT, &format!("{done} of {total}"));
             c.round(at(28, 111, 324, 6), px(3) as f32, Fill::solid(look.track));
@@ -637,7 +645,11 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
     let off = d.itemState & ODS_DISABLED != 0;
     if let Some(r) = row {
         c.round(inside(0, px(1)), round, veil(lit / 2.0));
-        draw::text(c.dc, fonts[TEXT], if off { muted } else { text }, inside(px(8), 0), DT_LEFT, r.label);
+        let (ink, noted) = (if off { muted } else { text }, !r.note.is_empty() && page() == Settings);
+        draw::text(c.dc, fonts[TEXT], ink, if noted { rect(px(8), px(4), c.w - px(60), px(19)) } else { inside(px(8), 0) }, DT_LEFT, r.label);
+        if noted {
+            draw::text(c.dc, fonts[SMALL], muted, rect(px(8), px(22), c.w - px(60), px(18)), DT_LEFT, r.note);
+        }
     }
     if let Some(settings::What::Switch(on)) = row.map(|r| &r.what) {
         let on = on();
@@ -782,7 +794,7 @@ unsafe fn menu(hwnd: HWND) {
     add(MF_SEPARATOR, 0, "");
     if paired {
         add(tick(keep::sends()), SENDS, "Send data");
-        add(tick(keep::friends()), FRIENDS, "Send friends' activity");
+        add(MF_STRING, CHOOSE, "Choose what is sent…");
     }
     add(tick(win::starts_with_windows()), STARTS, "Start with Windows");
     add(tick(keep::updates()), UPDATES, "Update by itself");
@@ -813,7 +825,7 @@ unsafe fn menu(hwnd: HWND) {
             AppendMenuW(starts, tick(keep::opens() == *what), OPENS + i, wide(name).as_ptr());
         }
         add(MF_POPUP, starts as usize, "When a game with a guide starts");
-        add(tick(keep::recaps()), RECAPS, "Recap when a game closes");
+        add(if settings::works(RECAPS, true) { tick(keep::recaps()) } else { MF_GRAYED }, RECAPS, "Recap when a game closes");
         add(MF_STRING, UNPAIR, "Unpair this PC");
     }
     add(MF_SEPARATOR, 0, "");
@@ -888,8 +900,14 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             keep::send(!keep::sends()); // link.rs sees it within two seconds
             update(hwnd);
         }
-        FRIENDS => {
-            keep::set_friends(!keep::friends());
+        CHOOSE => {
+            open_window(hwnd);
+            TAB_ON.set(Some(settings::DATA));
+            update(hwnd);
+        }
+        _ if (KINDS..KINDS + keep::KINDS.len()).contains(&id) => {
+            let k = keep::KINDS[id - KINDS].0;
+            keep::set_kind(k, !keep::kind(k));
             update(hwnd);
         }
         RECAPS => {
