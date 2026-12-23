@@ -3,6 +3,7 @@
 // and the settings.
 // Drawn by Windows itself, no browser inside, in the look picked on the site (look.rs). It has no title bar: it moves from
 // anywhere but its buttons.
+use crate::lang::{self, tr};
 use crate::link::{self, Ask, Status};
 use crate::draw::{self, colour, rect, Canvas, Fill, Rgb};
 use crate::look::{self, Corners, Look};
@@ -68,6 +69,7 @@ pub const OVERLAY_BIG: usize = 26;
 pub const OVERLAY_SIZE: usize = 30; // and the next ones, as in keep::SIZES
 const PAGES: usize = 90; // and the next ones, as in pages::TABS
 const CARDS: usize = 100; // and the next ones: the cards of Home that open something
+pub const LANGUAGES: usize = 120; // and the next ones, as in keep::LANGUAGES
 pub const LISTS: usize = 200; // and the next ones: rows with a choice on the settings page
 
 /// The window, before the screen's scale
@@ -107,7 +109,7 @@ pub const BUTTON: usize = 3;
 const CODE: usize = 4;
 pub const TITLE_FONT: usize = 5;
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Page {
+pub enum Page {
     /// Not paired: the code
     Code,
     Home,
@@ -119,7 +121,7 @@ enum Page {
 }
 use Page::*;
 /// Its number, what it says, on which pages, where
-const BUTTONS: [(usize, &str, &[Page], [i32; 4]); 9] = [
+pub const BUTTONS: [(usize, &str, &[Page], [i32; 4]); 9] = [
     (SETTINGS, "Open the site", &[Code], [14, 184, 171, 34]),
     (COPY, "Copy the code", &[Code], [195, 184, 171, 34]),
     (SITE, "Open Vidyagaems", &[Home], [195, 444, 171, 34]),
@@ -185,7 +187,7 @@ fn view<R>(f: impl FnOnce(&mut View) -> R) -> Option<R> {
 /// Where the first row is, under the tabs
 const ROW_AT: i32 = 104;
 fn overlay_says() -> &'static str {
-    if overlay::open() { "Hide overlay" } else { "Show overlay" }
+    if overlay::open() { tr!("Hide overlay") } else { tr!("Show overlay") }
 }
 pub fn unpairing() -> bool {
     UNPAIRING.get().is_some_and(|at| at.elapsed() < Duration::from_secs(5))
@@ -447,14 +449,14 @@ pub fn visible(hwnd: isize) -> bool {
 
 fn line() -> &'static str {
     match now() {
-        Status::Connecting => "Connecting…",
-        Status::Code(_) => "Not paired yet",
-        Status::Sending => "Sending data",
-        Status::Idle => "Connected, nothing to send",
-        Status::NoSteam => "Connected, waiting for Steam",
-        Status::Paused => "Connected, sending is off",
-        Status::OtherAccount => "Connected, Steam has another account",
-        Status::Offline => "Not connected. Trying again soon",
+        Status::Connecting => tr!("Connecting…"),
+        Status::Code(_) => tr!("Not paired yet"),
+        Status::Sending => tr!("Sending data"),
+        Status::Idle => tr!("Connected, nothing to send"),
+        Status::NoSteam => tr!("Connected, waiting for Steam"),
+        Status::Paused => tr!("Connected, sending is off"),
+        Status::OtherAccount => tr!("Connected, Steam has another account"),
+        Status::Offline => tr!("Not connected. Trying again soon"),
     }
 }
 fn dot(look: &Look) -> Rgb {
@@ -496,9 +498,9 @@ unsafe fn tray(hwnd: HWND, what: NOTIFY_ICON_MESSAGE) {
 /// The window, as things are now
 unsafe fn update(hwnd: HWND) {
     let (text, code) = match now() {
-        Status::Code(Some(c)) => ("To pair this PC, type this code on the site,\nin Settings › Account:", c),
-        Status::Code(None) | Status::Connecting => ("Getting a code…", String::new()),
-        _ => ("Can't reach the site. Trying again soon.", String::new()),
+        Status::Code(Some(c)) => (tr!("To pair this PC, type this code on the site,\nin Settings › Account:"), c),
+        Status::Code(None) | Status::Connecting => (tr!("Getting a code…"), String::new()),
+        _ => (tr!("Can't reach the site. Trying again soon."), String::new()),
     };
     let page = page();
     view(|v| v.refresh());
@@ -509,7 +511,8 @@ unsafe fn update(hwnd: HWND) {
     for h in texts {
         visible(h, page == Code);
     }
-    for (h, (id, _, pages, _)) in buttons.into_iter().zip(BUTTONS) {
+    for (h, (id, label, pages, _)) in buttons.into_iter().zip(BUTTONS) {
+        SetWindowTextW(h, wide(lang::of(label)).as_ptr()); // the language may be another one now
         if id == CHECK {
             SetWindowTextW(h, wide(update::says()).as_ptr());
         }
@@ -519,7 +522,8 @@ unsafe fn update(hwnd: HWND) {
         let here = pages.contains(&page) && (id != CHECK || page != Settings || tab().0 != settings::DATA);
         visible(h, here && (![SETTINGS, COPY].contains(&id) || !code.is_empty()));
     }
-    for h in tabs {
+    for (h, label) in tabs.into_iter().zip(TABS) {
+        SetWindowTextW(h, wide(lang::of(label)).as_ptr());
         visible(h, page == Settings);
     }
     let (px, rows) = (scale(hwnd), rows().0);
@@ -539,11 +543,12 @@ unsafe fn update(hwnd: HWND) {
         if let Some((r, y, i, of, on)) = place {
             MoveWindow(h, px(28 + i * 324 / of), px(y + 34), px(324 / of), px(32), 0);
             EnableWindow(h, settings::works(r.id, paired()) as i32);
-            SetWindowTextW(h, wide(&if on { format!("{}, chosen", c.1) } else { c.1.into() }).as_ptr());
+            SetWindowTextW(h, wide(&if on { tr!("{0}, chosen", lang::of(c.1)) } else { lang::of(c.1).into() }).as_ptr());
         }
         visible(h, page == Settings && place.is_some());
     }
-    for h in tops {
+    for (h, (label, _)) in tops.into_iter().zip(pages::TABS) {
+        SetWindowTextW(h, wide(lang::of(label)).as_ptr());
         visible(h, matches!(page, Home | List));
     }
     let said: [String; 3] = if page == Home { pages::home_says() } else { Default::default() };
@@ -555,7 +560,7 @@ unsafe fn update(hwnd: HWND) {
     for h in buttons.into_iter().chain(all) {
         if let Some(r) = settings::find(GetDlgCtrlID(h) as usize) {
             let on = r.value();
-            SetWindowTextW(h, wide(&format!("{}: {on}", r.label)).as_ptr());
+            SetWindowTextW(h, wide(&tr!("{0}: {1}", r.label(), on)).as_ptr());
         }
     }
     if WRITTEN.get() != look::now().fonts {
@@ -592,7 +597,7 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
     let dot = dot(look);
     let page = page();
     if page == Settings {
-        draw::text(c.dc, fonts[TITLE_FONT], text, at(48, 13, 280, 28), DT_LEFT, "Settings");
+        draw::text(c.dc, fonts[TITLE_FONT], text, at(48, 13, 280, 28), DT_LEFT, tr!("Settings"));
         let (rows, end) = rows();
         look.card(c, at(14, ROW_AT - 4, 352, end - ROW_AT + 8), px);
         for (i, (r, y)) in rows.iter().enumerate() {
@@ -600,13 +605,13 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
                 c.round(rect(px(28), px(*y), px(324), px(1).max(1)), 0.0, Fill::solid(look.line));
             }
             if let settings::What::Choice(..) = r.what {
-                draw::text(c.dc, fonts[TEXT], if settings::works(r.id, paired()) { text } else { muted }, at(28, y + 6, 324, 24), DT_LEFT, r.label);
+                draw::text(c.dc, fonts[TEXT], if settings::works(r.id, paired()) { text } else { muted }, at(28, y + 6, 324, 24), DT_LEFT, r.label());
                 c.round(at(28, y + 34, 324, 32), px(look.ctl()) as f32, Fill { colour: look.text, top: 0.07, low: 0.07 });
             }
         }
         let tip = match tab().0 {
-            settings::DATA => "Sent encrypted, only to Vidyagaems. Delete what was sent on the site, in Settings › Account.",
-            settings::OVERLAY => "Click a shortcut, then press the keys. Backspace: off.",
+            settings::DATA => tr!("Sent encrypted, only to Vidyagaems. Delete what was sent on the site, in Settings › Account."),
+            settings::OVERLAY => tr!("Click a shortcut, then press the keys. Backspace: off."),
             _ => "",
         };
         draw::lines(c.dc, fonts[SMALL], muted, at(22, end + if tab().0 == settings::DATA { 9 } else { 7 }, 336, 50), 3, tip);
@@ -625,7 +630,7 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
     draw::text(c.dc, fonts[SMALL], muted, at(68, 29, 234, 18), DT_LEFT, line());
     if page == Code {
         look.card(c, at(14, 110, 352, 60), px);
-        draw::lines(c.dc, fonts[SMALL], muted, at(22, 227, 336, 34), 2, "It sends what you play and what your friends do on Steam. Choose what in Settings, under Data.");
+        draw::lines(c.dc, fonts[SMALL], muted, at(22, 227, 336, 34), 2, tr!("It sends what you play and what your friends do on Steam. Choose what in Settings, under Data."));
         return;
     }
     c.round(at(14, 58, 352, 32), px(look.ctl()) as f32, Fill { colour: look.text, top: 0.07, low: 0.07 });
@@ -653,15 +658,15 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
     let mut says = [0u16; 200];
     let n = GetWindowTextW(d.hwndItem, says.as_mut_ptr(), says.len() as i32);
     let says = String::from_utf16_lossy(&says[..n.max(0) as usize]);
-    let label = BUTTONS.iter().find(|b| b.0 == id && b.2.contains(&page())).map_or("", |b| b.1);
+    let label = BUTTONS.iter().find(|b| b.0 == id && b.2.contains(&page())).map_or("", |b| lang::of(b.1));
     let row = settings::find(id);
     let off = d.itemState & ODS_DISABLED != 0;
     if let Some(r) = row {
         c.round(inside(0, px(1)), round, veil(lit / 2.0));
         let (ink, noted) = (if off { muted } else { text }, !r.note.is_empty() && page() == Settings);
-        draw::text(c.dc, fonts[TEXT], ink, if noted { rect(px(8), px(4), c.w - px(60), px(19)) } else { inside(px(8), 0) }, DT_LEFT, r.label);
+        draw::text(c.dc, fonts[TEXT], ink, if noted { rect(px(8), px(4), c.w - px(60), px(19)) } else { inside(px(8), 0) }, DT_LEFT, r.label());
         if noted {
-            draw::text(c.dc, fonts[SMALL], muted, rect(px(8), px(22), c.w - px(60), px(18)), DT_LEFT, r.note);
+            draw::text(c.dc, fonts[SMALL], muted, rect(px(8), px(22), c.w - px(60), px(18)), DT_LEFT, lang::of(r.note));
         }
     }
     if let Some(settings::What::Switch(on)) = row.map(|r| &r.what) {
@@ -677,7 +682,7 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
         c.arrow([(r.right - px(14)) as f32, r.bottom as f32 / 2.0], px(4) as f32, px(15) as f32 / 10.0, [1.0, 0.0], look.muted);
     } else if let Some(row) = row {
         let (value, waits) = (row.value(), id == UNPAIR && unpairing() || keys::waiting().is_some_and(|k| id == KEYS + k));
-        let wide = (draw::width(c.dc, fonts[SMALL], &value) + px(20)).min(r.right - px(28) - draw::width(c.dc, fonts[TEXT], row.label));
+        let wide = (draw::width(c.dc, fonts[SMALL], &value) + px(20)).min(r.right - px(28) - draw::width(c.dc, fonts[TEXT], row.label()));
         let at = rect(r.right - wide - px(8), px(6), wide, r.bottom - px(12));
         c.round(at, round, if waits { Fill::solid(look.accent) } else { veil(0.07 + lit) });
         draw::text(c.dc, fonts[SMALL], if waits { colour(look.on_accent()) } else { text }, at, DT_CENTER, &value);
@@ -702,14 +707,14 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
                 if on {
                     c.round(inside(px(3), px(3)), px((look.ctl() - 2).max(2)) as f32, Fill::solid(look.accent));
                 }
-                draw::text(c.dc, fonts[BUTTON], if on { colour(look.on_accent()) } else if hover { text } else { muted }, r, DT_CENTER, TABS[id - TAB]);
+                draw::text(c.dc, fonts[BUTTON], if on { colour(look.on_accent()) } else if hover { text } else { muted }, r, DT_CENTER, lang::of(TABS[id - TAB]));
             }
             _ if settings::choices().any(|c| c.0 == id) => {
                 let on = ROWS.iter().any(|r| matches!(&r.what, settings::What::Choice(_, on) if on() == Some(id)));
                 if on {
                     c.round(inside(px(3), px(3)), px((look.ctl() - 2).max(2)) as f32, Fill::solid(if off { look.muted } else { look.accent }));
                 }
-                let name = settings::choices().find(|c| c.0 == id).map_or("", |c| c.1);
+                let name = settings::choices().find(|c| c.0 == id).map_or("", |c| lang::of(c.1));
                 draw::text(c.dc, fonts[BUTTON], if on { colour(look.on_accent()) } else if hover && !off { text } else { muted }, r, DT_CENTER, name);
             }
             _ if (PAGES..PAGES + pages::TABS.len()).contains(&id) => {
@@ -717,7 +722,7 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
                 if on {
                     c.round(inside(px(3), px(3)), px((look.ctl() - 2).max(2)) as f32, Fill::solid(look.accent));
                 }
-                draw::text(c.dc, fonts[BUTTON], if on { colour(look.on_accent()) } else if hover { text } else { muted }, r, DT_CENTER, pages::TABS[id - PAGES].0);
+                draw::text(c.dc, fonts[BUTTON], if on { colour(look.on_accent()) } else if hover { text } else { muted }, r, DT_CENTER, lang::of(pages::TABS[id - PAGES].0));
             }
             _ if (CARDS..CARDS + 3).contains(&id) => c.round(r, px(look.radius()) as f32, veil(lit / 2.0)),
             CHECK => {
@@ -817,11 +822,11 @@ unsafe fn copy(hwnd: HWND, text: &str) {
 unsafe fn menu(hwnd: HWND) {
     let m = CreatePopupMenu();
     let add = |id: usize, label: &str| AppendMenuW(m, MF_STRING, id, wide(label).as_ptr());
-    add(OPEN, "Open");
+    add(OPEN, tr!("Open"));
     if paired() {
         add(OVERLAY_OPEN, overlay_says());
     }
-    add(QUIT, "Quit");
+    add(QUIT, tr!("Quit"));
     let mut at = POINT { x: 0, y: 0 };
     GetCursorPos(&mut at);
     SetForegroundWindow(hwnd); // else it stays open when you click elsewhere
@@ -907,6 +912,14 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
         }
         RECAPS => {
             keep::set_recaps(!keep::recaps());
+            update(hwnd);
+        }
+        _ if (LANGUAGES..LANGUAGES + keep::LANGUAGES.len()).contains(&id) => {
+            keep::set_lang(keep::LANGUAGES[id - LANGUAGES].0);
+            lang::start();
+            mine::with(|m| m.count += 1); // the lists are written again
+            tray(hwnd, NIM_MODIFY);
+            overlay::update();
             update(hwnd);
         }
         OPENS.. => {

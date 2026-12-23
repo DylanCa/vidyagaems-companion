@@ -18,12 +18,15 @@ VIAddVersionKey LegalCopyright "MIT licence"
 !define MUI_ICON "..\assets\icon.ico"
 !define MUI_UNICON "..\assets\icon.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\vidyagaems-helper.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Start it now"
+!define MUI_FINISHPAGE_RUN_TEXT "$(START)"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "French" ; Windows' own language is taken, English when it isn't here
+LangString START ${LANG_ENGLISH} "Start it now"
+LangString START ${LANG_FRENCH} "Le lancer maintenant"
 
 Section
   nsExec::Exec 'taskkill /F /IM vidyagaems-helper.exe' ; the one that runs, when this is an update

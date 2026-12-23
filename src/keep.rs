@@ -1,5 +1,6 @@
 // What is kept on this PC, in %APPDATA%\Vidyagaems Helper: "look", the look of our window as the site sent it, "overlay", where the overlay was left and its settings, "keys", its shortcuts, "paused" and "no-updates", empty files, only while sending data or
-// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "no-recap", "opens", settings, "me", the SteamID this PC is paired with, "sent-…", what the site already has (news.rs), and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
+// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "no-recap", "opens", "language", settings, "me", the SteamID this PC is paired with, "sent-…", what the site already has (news.rs), and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
+use crate::lang::LANGS;
 use crate::win;
 use std::path::PathBuf;
 
@@ -116,6 +117,23 @@ pub fn opens() -> Opens {
 pub fn set_opens(what: Opens) {
     let n = OPENS.iter().position(|o| o.0 == what).unwrap_or(0);
     let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(dir().join("opens"), n.to_string()));
+}
+
+/// The language of the helper: Windows' own, or one of lang.rs's, by its code
+pub const LANGUAGES: [(&str, &str); LANGS.len() + 1] = {
+    let mut out = [("", "Automatic"); LANGS.len() + 1];
+    let mut i = 0;
+    while i < LANGS.len() {
+        out[i + 1] = (LANGS[i].0, LANGS[i].1);
+        i += 1;
+    }
+    out
+};
+pub fn lang() -> Option<String> {
+    std::fs::read_to_string(dir().join("language")).ok().filter(|l| LANGS.iter().any(|o| o.0 == l))
+}
+pub fn set_lang(code: &str) {
+    let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(dir().join("language"), code));
 }
 
 /// How long you were in each game, as sessions.rs writes it

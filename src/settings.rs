@@ -1,5 +1,6 @@
 // The settings page of the window (tray.rs draws it): every setting there is. To add one: a number and
 // what it does in tray.rs chosen(), and a line here.
+use crate::lang::{self, tr};
 use crate::tray::*;
 use crate::keep::{self, Kind};
 use crate::{keys, win};
@@ -36,12 +37,13 @@ const fn kind(k: Kind, label: &'static str, note: &'static str, on: fn() -> bool
 }
 use What::*;
 /// As many in a tab as fit (the test says)
-pub const ROWS: [Row; 23] = [
+pub const ROWS: [Row; 24] = [
     row(STARTS, 0, "Start with Windows", Switch(win::starts_with_windows)),
+    row(LISTS, 0, "Language", Choice(&LANGS, || keep::LANGUAGES.iter().position(|l| l.0 == keep::lang().unwrap_or_default()).map(|i| LANGUAGES + i))),
     row(UPDATES, 0, "Update by itself", Switch(keep::updates)),
     row(MANAGE, 0, "Manage PCs on the site", Link),
     row(CODE_AT, 0, "Source code", Link),
-    row(UNPAIR, 0, "Unpair this PC", Press(|| if unpairing() { "Sure? Click again" } else { "Unpair" }.into())),
+    row(UNPAIR, 0, "Unpair this PC", Press(|| if unpairing() { tr!("Sure? Click again") } else { tr!("Unpair") }.into())),
     data(SENDS, "Send data", "The switch for everything below", keep::sends),
     kind(Kind::Game, "The game you're playing", "For the site and the overlay", || keep::kind(Kind::Game)),
     kind(Kind::Playtime, "Playtime", "Your hours, right after you play", || keep::kind(Kind::Playtime)),
@@ -77,10 +79,12 @@ macro_rules! choices {
 static SIZES: [(usize, &str); keep::SIZES.len()] = choices!(OVERLAY_SIZE, keep::SIZES);
 static STARTING: [(usize, &str); keep::OPENS.len()] = choices!(OPENS, keep::OPENS);
 
+static LANGS: [(usize, &str); keep::LANGUAGES.len()] = choices!(LANGUAGES, keep::LANGUAGES);
+
 /// Every choice of every row: a button each
-pub const CHOICES: usize = SIZES.len() + STARTING.len();
+pub const CHOICES: usize = SIZES.len() + STARTING.len() + LANGS.len();
 pub fn choices() -> impl Iterator<Item = &'static (usize, &'static str)> {
-    STARTING.iter().chain(&SIZES)
+    STARTING.iter().chain(&SIZES).chain(&LANGS)
 }
 pub fn find(id: usize) -> Option<&'static Row> {
     static ALL: [Row; ROWS.len()] = ROWS;
@@ -98,6 +102,9 @@ pub fn works(id: usize, paired: bool) -> bool {
     }
 }
 impl Row {
+    pub fn label(&self) -> &'static str {
+        lang::of(self.label)
+    }
     /// Before the screen's scale
     pub fn high(&self) -> i32 {
         match self.what {
@@ -109,9 +116,9 @@ impl Row {
     /// What it's on, in words
     pub fn value(&self) -> String {
         match &self.what {
-            Switch(on) => if on() { "on" } else { "off" }.into(),
+            Switch(on) => if on() { tr!("on") } else { tr!("off") }.into(),
             Link => String::new(),
-            Choice(all, on) => on().and_then(|on| all.iter().find(|c| c.0 == on)).map_or(String::new(), |c| c.1.into()),
+            Choice(all, on) => on().and_then(|on| all.iter().find(|c| c.0 == on)).map_or(String::new(), |c| lang::of(c.1).into()),
             Press(says) => says(),
         }
     }

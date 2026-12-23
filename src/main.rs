@@ -11,6 +11,7 @@ mod details;
 mod draw;
 mod keep;
 mod keys;
+mod lang;
 mod library;
 mod link;
 mod look;
@@ -49,6 +50,7 @@ fn main() {
     if !quiet && !updated && update::first() {
         return;
     }
+    lang::start();
     let (asks, asked) = std::sync::mpsc::channel();
     let (check, checks) = std::sync::mpsc::channel();
     look::start();

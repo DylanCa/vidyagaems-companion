@@ -1,7 +1,8 @@
 // Rows of text for the window (tray.rs draws them), and those that say what a line of the log held.
-use crate::sent::{self, hours, thousands, Held, Line, Sent, What};
+use crate::lang::{thousands, tr};
+use crate::sent::{self, hours, Held, Line, Sent, What};
 use crate::steam::{self, Game, Steam};
-use crate::{library, win};
+use crate::{library, mine, win};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -48,7 +49,7 @@ fn when(at: u64) -> String {
 }
 /// "3 min", or "40 s"
 pub fn long(seconds: u64) -> String {
-    if seconds < 60 { format!("{seconds} s") } else { hours(seconds / 60) }
+    if seconds < 60 { tr!("{0} s", seconds) } else { hours(seconds / 60) }
 }
 
 /// The tab "Log"
@@ -70,69 +71,69 @@ pub fn log(s: &Sent) -> Vec<Row> {
 }
 
 pub fn rows(l: &Line, s: &Sent) -> Vec<Row> {
-    let me = s.me.iter().map(|m| fact("Your Steam ID", m.clone()));
-    let game = |a: u32| [fact("Game", s.name(a)), fact("Its number on Steam", a.to_string())];
+    let me = s.me.iter().map(|m| fact(tr!("Your Steam ID"), m.clone()));
+    let game = |a: u32| [fact(tr!("Game"), s.name(a)), fact(tr!("Its number on Steam"), a.to_string())];
     match (&l.held, &l.what) {
         (Held::Games(all, licences, gone), what) => {
-            let title = if matches!(what, What::Playtime(_, c) if c.is_empty()) { "All games" } else { "Changed since the last time" };
+            let title = if matches!(what, What::Playtime(_, c) if c.is_empty()) { tr!("All games") } else { tr!("Changed since the last time") };
             let mut all: Vec<&Game> = all.iter().collect();
             all.sort_by_key(|g| std::cmp::Reverse(g.last));
-            let head = |title: &str, n: usize| (n > 0).then(|| Head(format!("{title}: {}", thousands(n as u64))));
+            let head = |title: &str, n: usize| (n > 0).then(|| Head(tr!("{0}: {1}", title, thousands(n as u64))));
             let mut out: Vec<Row> = head(title, all.len()).into_iter().collect();
             out.extend(all.iter().map(|g| {
-                let lately = if g.lately > 0 { format!("{} in the last 2 weeks", hours(g.lately)) } else { String::new() };
-                let last = if g.last > 0 { format!("Last played {}", day(g.last)) } else { String::new() };
+                let lately = if g.lately > 0 { tr!("{0} in the last 2 weeks", hours(g.lately)) } else { String::new() };
+                let last = if g.last > 0 { tr!("Last played {0}", day(g.last)) } else { String::new() };
                 Fact(s.name(g.appid), hours(g.minutes), join([last, lately]))
             }));
-            out.extend(head("Not in your Steam list any more", gone.len()));
+            out.extend(head(tr!("Not in your Steam list any more"), gone.len()));
             out.extend(gone.iter().map(|a| fact(s.name(*a), "")));
-            out.extend([Head("Also sent".into()), Fact("Size of Steam's licence file".into(), format!("{} bytes", thousands(*licences)), "Another size means a game was added".into())]);
+            out.extend([Head(tr!("Also sent").into()), Fact(tr!("Size of Steam's licence file").into(), tr!("{0} bytes", thousands(*licences)), tr!("Another size means a game was added").into())]);
             out
         }
         (Held::Achievements(all), _) => all.iter().flat_map(|a| {
             let mut list: Vec<(&String, u64)> = a.unlocked.iter().enumerate().map(|(i, n)| (n, a.at.get(i).copied().unwrap_or(0))).collect();
             list.sort_by_key(|l| std::cmp::Reverse(l.1));
-            let head = Head(format!("{}: {} of {}", s.name(a.appid), a.unlocked.len(), a.total));
+            let head = Head(tr!("{0}: {1} of {2}", s.name(a.appid), a.unlocked.len(), a.total));
             [head].into_iter().chain(list.into_iter().map(|(n, at)| fact(s.achievement(a.appid, n), day(at)))).collect::<Vec<_>>()
         }).collect(),
         (Held::Sessions(all), _) => all.iter().rev().map(|p| {
-            let spent = p.spent.into_iter().flat_map(|w| [(w.front, "in the game"), (w.back, "in another window"), (w.away, "away")]);
+            let spent = p.spent.into_iter().flat_map(|w| [(w.front, tr!("in the game")), (w.back, tr!("in another window")), (w.away, tr!("away"))]);
             let spent = spent.filter(|w| w.0 > 0).map(|(n, what)| format!("{} {what}", long(n)));
-            Fact(s.name(p.app), long(p.end.saturating_sub(p.start)), join([format!("{} to {}", when(p.start), win::date(p.end).1)].into_iter().chain(spent)))
+            Fact(s.name(p.app), long(p.end.saturating_sub(p.start)), join([tr!("{0} to {1}", when(p.start), win::date(p.end).1)].into_iter().chain(spent)))
         }).collect(),
         (Held::Facts(all), _) => all.iter().map(|f| {
             let n = |i: usize| f[i].as_u64().unwrap_or(0);
             let first = if n(2) > 0 { n(2) } else { n(1) };
             let word = |i: usize, all: &[&str]| all.get(n(i) as usize).copied().unwrap_or("").to_string();
             let tags = f[8].as_array().map_or(0, Vec::len);
-            Fact(s.name(n(0) as u32), if n(3) > 0 { format!("{}% liked it", n(3)) } else { String::new() }, join([
-                if first > 0 { format!("Out {}", day(first)) } else { String::new() },
-                word(5, &["", "partly for controllers", "for controllers"]),
-                word(6, &["", "not for Steam Deck", "playable on Steam Deck", "verified on Steam Deck"]),
-                if tags > 0 { format!("{tags} tag{}", if tags == 1 { "" } else { "s" }) } else { String::new() },
+            Fact(s.name(n(0) as u32), if n(3) > 0 { tr!("{0}% liked it", n(3)) } else { String::new() }, join([
+                if first > 0 { tr!("Out {0}", day(first)) } else { String::new() },
+                word(5, &["", tr!("partly for controllers"), tr!("for controllers")]),
+                word(6, &["", tr!("not for Steam Deck"), tr!("playable on Steam Deck"), tr!("verified on Steam Deck")]),
+                match tags { 0 => String::new(), 1 => tr!("1 tag").into(), _ => tr!("{0} tags", tags) },
             ]))
         }).collect(),
         (Held::Lists(all), _) => {
-            let what = Fact("Of each achievement".into(), String::new(), "Its name, what it asks for, if it's hidden, and its picture's name. Not if you have it".into());
-            [what].into_iter().chain(all.iter().map(|(a, n)| fact(s.name(*a), format!("{n} achievement{}", if *n == 1 { "" } else { "s" })))).collect()
+            let what = Fact(tr!("Of each achievement").into(), String::new(), tr!("Its name, what it asks for, if it's hidden, and its picture's name. Not if you have it").into());
+            [what].into_iter().chain(all.iter().map(|(a, n)| fact(s.name(*a), mine::achievements(*n)))).collect()
         }
         (Held::Friends(all), _) => all.iter().map(|e| {
             let (who, app) = (e[2].as_str().unwrap_or(""), e[3].as_u64().unwrap_or(0) as u32);
             let game = s.name(app);
             let did = match e[0].as_u64() {
-                Some(2) => format!("Unlocked {} in {game}", s.achievement(app, e[4].as_str().unwrap_or(""))),
-                Some(3) => format!("Got {game}"),
-                Some(9) => format!("Wants {game}"),
-                Some(10) => format!("Recommends {game}"),
-                _ => format!("Played {game} for the first time"),
+                Some(2) => tr!("Unlocked {0} in {1}", s.achievement(app, e[4].as_str().unwrap_or("")), game),
+                Some(3) => tr!("Got {0}", game),
+                Some(9) => tr!("Wants {0}", game),
+                Some(10) => tr!("Recommends {0}", game),
+                _ => tr!("Played {0} for the first time", game),
             };
             Fact(s.friends.get(who).cloned().unwrap_or_else(|| who.into()), day(e[1].as_u64().unwrap_or(0)), did)
         }).collect(),
         (_, What::Playing(a)) => game(*a).into_iter().chain(me).collect(),
-        (_, What::Stopped(a)) => [Fact("Playing now".into(), "No game".into(), format!("Before: {}", s.name(*a)))].into_iter().chain(me).collect(),
+        (_, What::Stopped(a)) => [Fact(tr!("Playing now").into(), tr!("No game").into(), tr!("Before: {0}", s.name(*a)))].into_iter().chain(me).collect(),
         (_, What::Changed(a)) => {
             let [name, number] = game(*a);
-            vec![name, number, Fact("Its achievements".into(), "Not in this one".into(), "The site asks for them after this".into())]
+            vec![name, number, Fact(tr!("Its achievements").into(), tr!("Not in this one").into(), tr!("The site asks for them after this").into())]
         }
         _ => vec![],
     }

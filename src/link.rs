@@ -296,8 +296,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             },
             // The rest of a recap is known here (mine.rs)
             Some("recap") => {
-                let next = m["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str()?.strip_prefix("Next: ")).next();
-                if let Some((app, next)) = closed.zip(next) {
+                if let Some((app, next)) = closed.zip(m["next"].as_str()) {
                     sent::with(|s| s.goes_on(app, next));
                 }
             }
