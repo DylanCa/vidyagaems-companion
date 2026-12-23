@@ -3,6 +3,7 @@
 // settings (keep.rs) and its own updates (update.rs), and needs no administrator.
 //   --quiet    started with Windows: no window when this PC isn't paired
 //   --updated  an update just started it
+//   --leave    from the uninstaller: the site takes this PC off the list, nothing else starts
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod chime;
@@ -34,6 +35,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
 fn main() {
     let has = |arg: &str| std::env::args().any(|a| a == arg);
     let (quiet, updated) = (has("--quiet"), has("--updated"));
+    if has("--leave") {
+        return link::leave();
+    }
     unsafe {
         // Only once: a second start shows the first one's window
         CreateMutexW(null(), 0, win::wide("VidyagaemsHelperRuns").as_ptr());

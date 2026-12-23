@@ -1,0 +1,27 @@
+# Deletes a branch of this repository once its pull request is merged. Never dev or main.
+name: Branches
+on:
+  pull_request:
+    types: [closed]
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  delete:
+    if: github.event.pull_request.merged && github.head_ref != 'dev' && github.head_ref != 'main' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BRANCH: ${{ github.head_ref }}
+      BASE: ${{ github.base_ref }}
+    steps:
+      - name: Delete the merged branch, after moving the pull requests stacked on it
+        run: |
+          for n in $(gh pr list --base "$BRANCH" --json number --jq '.[].number'); do
+            gh api -X PATCH "repos/$GH_REPO/pulls/$n" -f base="$BASE" --silent
+          done
+          # (gone already when someone deleted it by hand)
+          gh api -X DELETE "repos/$GH_REPO/git/refs/heads/$BRANCH" --silent || ! gh api "repos/$GH_REPO/branches/$BRANCH" --silent
