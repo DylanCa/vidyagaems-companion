@@ -1,7 +1,8 @@
 // The settings page of the window (tray.rs draws it): every setting that is also in our icon's menu. To add one: a number and
 // what it does in tray.rs chosen(), and a line here.
 use crate::tray::*;
-use crate::{keep, win};
+use crate::keep::{self, Kind};
+use crate::win;
 
 pub enum What {
     Switch(fn() -> bool),
@@ -15,29 +16,45 @@ pub struct Row {
     pub id: usize,
     pub tab: usize,
     pub label: &'static str,
+    /// Under it: what it gives. All rows of a tab have one, or none
+    pub note: &'static str,
     pub what: What,
 }
-pub const TABS: [&str; 3] = ["General", "Games", "Overlay"];
+pub const TABS: [&str; 4] = ["General", "Data", "Games", "Overlay"];
+pub const DATA: usize = 1;
 const fn row(id: usize, tab: usize, label: &'static str, what: What) -> Row {
-    Row { id, tab, label, what }
+    Row { id, tab, label, note: "", what }
+}
+const fn data(id: usize, label: &'static str, note: &'static str, on: fn() -> bool) -> Row {
+    Row { id, tab: DATA, label, note, what: Switch(on) }
+}
+const fn kind(k: Kind, label: &'static str, note: &'static str, on: fn() -> bool) -> Row {
+    data(KINDS + k as usize, label, note, on)
 }
 use What::*;
-/// At most 9 in a tab
-pub const ROWS: [Row; 13] = [
-    row(SENDS, 0, "Send data", Switch(keep::sends)),
-    row(FRIENDS, 0, "Send friends' activity", Switch(keep::friends)),
+/// At most 9 in a tab, 8 with notes
+pub const ROWS: [Row; 19] = [
     row(STARTS, 0, "Start with Windows", Switch(win::starts_with_windows)),
     row(UPDATES, 0, "Update by itself", Switch(keep::updates)),
     row(LISTS, 0, "Unpair this PC", List(&[(UNPAIR, "Yes, unpair this PC")], || None)),
-    row(LISTS + 1, 1, "When a game starts", List(&STARTING, || keep::OPENS.iter().position(|o| o.0 == keep::opens()).map(|i| OPENS + i))), // one with a guide
-    row(RECAPS, 1, "Recap when a game closes", Switch(keep::recaps)),
-    row(OVERLAY_BARE, 2, "Straight on the game, no window", Switch(|| keep::overlay().bare)),
-    row(OVERLAY_THROUGH, 2, "Let clicks through to the game", Switch(|| keep::overlay().through || keep::overlay().bare)),
-    row(OVERLAY_SOUND, 2, "Sound when you unlock something", Switch(|| !keep::overlay().quiet)),
-    row(OVERLAY_BIG, 2, "Show unlocks big", Switch(|| !keep::overlay().small)),
-    row(LISTS + 2, 2, "Size", List(&SIZES, || keep::SIZES.iter().position(|s| s.0 == keep::overlay().size).map(|i| OVERLAY_SIZE + i))),
-    row(OVERLAY_KEYS, 2, "Shortcuts", Open(|| "Change".into())),
+    data(SENDS, "Send data", "The switch for everything below", keep::sends),
+    kind(Kind::Game, "The game you're playing", "For the site and the overlay", || keep::kind(Kind::Game)),
+    kind(Kind::Playtime, "Playtime", "Your hours, right after you play", || keep::kind(Kind::Playtime)),
+    kind(Kind::Unlocks, "Achievements", "Your unlocks show right away", || keep::kind(Kind::Unlocks)),
+    kind(Kind::Sessions, "Play sessions", "When you played, and the recap", || keep::kind(Kind::Sessions)),
+    kind(Kind::Times, "Time really in the game", "For a more exact time left", || keep::kind(Kind::Times)),
+    kind(Kind::Facts, "Facts about your games", "Steam Deck and controller support", || keep::kind(Kind::Facts)),
+    kind(Kind::Friends, "Friends' activity", "What they did, only in your Feed", || keep::kind(Kind::Friends)),
+    row(STARTING_ROW, 2, "When a game starts", List(&STARTING, || keep::OPENS.iter().position(|o| o.0 == keep::opens()).map(|i| OPENS + i))), // one with a guide
+    row(RECAPS, 2, "Recap when a game closes", Switch(keep::recaps)),
+    row(OVERLAY_BARE, 3, "Straight on the game, no window", Switch(|| keep::overlay().bare)),
+    row(OVERLAY_THROUGH, 3, "Let clicks through to the game", Switch(|| keep::overlay().through || keep::overlay().bare)),
+    row(OVERLAY_SOUND, 3, "Sound when you unlock something", Switch(|| !keep::overlay().quiet)),
+    row(OVERLAY_BIG, 3, "Show unlocks big", Switch(|| !keep::overlay().small)),
+    row(LISTS + 2, 3, "Size", List(&SIZES, || keep::SIZES.iter().position(|s| s.0 == keep::overlay().size).map(|i| OVERLAY_SIZE + i))),
+    row(OVERLAY_KEYS, 3, "Shortcuts", Open(|| "Change".into())),
 ];
+const STARTING_ROW: usize = LISTS + 1;
 /// The number of each choice in tray.rs, and its name, from its list in keep.rs
 macro_rules! choices {
     ($first:expr, $all:expr) => {{
@@ -60,7 +77,11 @@ pub fn find(id: usize) -> Option<&'static Row> {
 /// Does it do something now? Unpaired, only what is about this PC; straight on the game, clicks always go through
 pub fn works(id: usize, paired: bool) -> bool {
     match id {
-        SENDS | FRIENDS | RECAPS | LISTS.. => paired,
+        RECAPS => paired && keep::sends() && keep::kind(Kind::Sessions),
+        STARTING_ROW => paired && keep::sends() && keep::kind(Kind::Game),
+        _ if id == KINDS + Kind::Times as usize => paired && keep::sends() && keep::kind(Kind::Sessions),
+        _ if (KINDS..KINDS + keep::KINDS.len()).contains(&id) => paired && keep::sends(),
+        SENDS | LISTS.. => paired,
         OVERLAY_THROUGH => !keep::overlay().bare,
         _ => true,
     }
@@ -86,5 +107,6 @@ mod tests {
             assert!(r.tab < TABS.len() && ROWS[..i].iter().all(|o| o.id != r.id), "{}", r.label);
         }
         assert!((0..TABS.len()).all(|t| (1..=9).contains(&ROWS.iter().filter(|r| r.tab == t).count())));
+        assert!(ROWS.iter().all(|r| r.note.is_empty() == (r.tab != DATA)) && ROWS.iter().filter(|r| r.tab == DATA).count() <= 8);
     }
 }
