@@ -1,6 +1,6 @@
 # Vidyagaems Helper
 
-A small Windows program for [Vidyagaems](https://vidyagaems.dylanca.dev). It reads your games, playtime and achievements from Steam's files on your PC and sends them to the site. It can also show the step of your guide you're at over your game.
+A small Windows program for [Vidyagaems](https://vidyagaems.app). It reads your games, playtime and achievements from Steam's files on your PC and sends them to the site. It can also show the step of your guide you're at over your game.
 
 ## Install
 

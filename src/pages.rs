@@ -3,7 +3,7 @@ use crate::lang::{thousands, tr};
 use crate::details::{self, long, Dot, Row, To};
 use crate::draw::{self, colour, rect, Canvas, Fill};
 use crate::look::Look;
-use crate::{keep, mine};
+use crate::{keep, mine, traffic};
 use crate::sent::{self, hours, Line};
 use crate::tray::{BOLD, BUTTON, SMALL, TEXT, TITLE_FONT};
 use crate::win;
@@ -29,6 +29,8 @@ pub enum Of {
     /// The game, and when it began
     Session(u32, u64),
     Stats,
+    /// How much data went out and in
+    DataUse,
 }
 pub struct View {
     pub of: Of,
@@ -64,6 +66,7 @@ impl View {
             Of::Tab(t) => mine::with(|m| (String::new(), String::new(), if *t == ACHIEVEMENTS { m.unlock_rows(now) } else { m.session_rows(now) })),
             Of::Session(app, start) => mine::with(|m| m.recap(*app, *start, now)),
             Of::Stats => (tr!("Stats").into(), tr!("From Steam's files on this PC").into(), mine::with(|m| m.stat_rows(now))),
+            Of::DataUse => (tr!("Data use").into(), tr!("Counted on this PC since {0}", traffic::said().since), traffic::rows()),
             Of::Line(l) => sent::with(|s| {
                 let under = if l.times > 1 { tr!("Sent at {0}, {1} times", l.at, l.times) } else { tr!("Sent at {0}", l.at) };
                 (s.say(&l.what), under, details::rows(l, s))
@@ -82,8 +85,8 @@ impl View {
     /// Where it is in the window
     pub fn area(&self) -> [i32; 4] {
         match self.of {
-            Of::Tab(_) => [14, 100, 352, 416],
-            _ => [14, 58, 352, 458],
+            Of::Tab(_) => [14, 100, 352, 416 + room()],
+            _ => [14, 58, 352, 458 + room()],
         }
     }
     fn high(row: &Row) -> i32 {
@@ -246,12 +249,19 @@ unsafe fn arrow(c: &mut Canvas, look: &Look, px: Px, x: i32, y: i32) {
 pub const LATEST: [i32; 4] = [14, 100, 352, 72];
 pub const WEEK: [i32; 4] = [14, 246, 352, 124];
 pub const UNLOCKED: [i32; 4] = [14, 380, 352, 54];
+pub const DATA_USE: [i32; 4] = [14, 444, 352, 72];
+/// The window is this much higher for that last one
+pub fn room() -> i32 {
+    if traffic::shown() { DATA_USE[3] + 10 } else { 0 }
+}
 
 /// For screen readers, in the order above
-pub fn home_says() -> [String; 3] {
+pub fn home_says() -> [String; 4] {
+    let t = traffic::said();
+    let data = tr!("Data use: {0} sent and {1} received, {2} today", t.sent, t.got, t.today);
     mine::with(|m| {
         let latest = m.latest().map_or(tr!("No sessions yet").into(), |s| tr!("{0}: {1}", if m.playing.is_some() { tr!("Now playing") } else { tr!("Last session") }, sent::with(|n| n.name(s.app))));
-        [latest, tr!("Last 7 days: {0}. Stats", long(m.week(win::now()).iter().map(|d| d.1).sum())), m.unlocks.first().map_or(tr!("No achievements yet").into(), |u| tr!("Latest achievement: {0}", u.name))]
+        [latest, tr!("Last 7 days: {0}. Stats", long(m.week(win::now()).iter().map(|d| d.1).sum())), m.unlocks.first().map_or(tr!("No achievements yet").into(), |u| tr!("Latest achievement: {0}", u.name)), data]
     })
 }
 
@@ -314,6 +324,37 @@ pub unsafe fn home(c: &mut Canvas, look: &Look, px: Px, fonts: Fonts) {
         draw::text(c.dc, fonts[TEXT], muted, at(x + 238, y + 26, 100, 20), DT_RIGHT, &first.map_or(String::new(), |u| mine::day(u.at, now)));
         arrow(c, look, px, px(x + w - 17), px(y + 17));
     });
+    if !traffic::shown() {
+        return;
+    }
+    let ([x, y, w, h], t) = (DATA_USE, traffic::said());
+    look.card(c, at(x, y, w, h), px);
+    draw::text(c.dc, fonts[SMALL], muted, at(x + 14, y + 8, 304, 17), DT_LEFT, &if t.since.is_empty() { tr!("Data use").into() } else { tr!("Data use · since {0}", t.since) });
+    arrow(c, look, px, px(x + w - 17), px(y + 17));
+    // Up and down in one place, then three more. Each as wide as it needs, the room that's left between them
+    let said = [("", &t.sent), (tr!("In all"), &t.got), (tr!("Today"), &t.today), (tr!("Average"), &t.pace), (tr!("Response"), &t.answer)];
+    let wide = said.map(|(_, v)| draw::width(c.dc, fonts[BUTTON], v) + px(2));
+    let both = [px(14) + wide[0], px(8) + px(14) + wide[1]];
+    let names = said.map(|(name, _)| draw::width(c.dc, fonts[SMALL], name) + px(2));
+    let columns = [both[0] + both[1], wide[2].max(names[2]), wide[3].max(names[3]), wide[4].max(names[4])];
+    let gap = ((px(w - 28) - columns.iter().sum::<i32>()) / 3).clamp(px(4), px(24));
+    let mut left = px(x + 14);
+    for (to, start, i) in [(-1.0, left, 0), (1.0, left + both[0] + px(8), 1)] {
+        let side = px(12);
+        if let Some(mut small) = c.part(rect(start, px(y + 30), side, side)) {
+            small.arrow([side as f32 / 2.0; 2], px(4) as f32, px(15) as f32 / 10.0, [0.0, to], look.accent);
+            BitBlt(c.dc, start, px(y + 30), side, side, small.dc, 0, 0, SRCCOPY);
+        }
+        draw::text(c.dc, fonts[BUTTON], text, rect(start + px(14), px(y + 26), wide[i], px(20)), DT_LEFT, said[i].1);
+    }
+    for (i, column) in columns.into_iter().enumerate() {
+        let (name, v) = said[i + 1];
+        if i > 0 {
+            draw::text(c.dc, fonts[BUTTON], text, rect(left, px(y + 26), column, px(20)), DT_LEFT, v);
+        }
+        draw::text(c.dc, fonts[SMALL], muted, rect(left, px(y + 46), column, px(17)), DT_LEFT, name);
+        left += column + gap;
+    }
 }
 
 #[cfg(test)]

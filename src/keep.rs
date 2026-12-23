@@ -1,5 +1,5 @@
 // What is kept on this PC, in %APPDATA%\Vidyagaems Helper: "look", the look of our window as the site sent it, "overlay", where the overlay was left and its settings, "overlay-games", its place and size in each game, "keys", its shortcuts, "paused" and "no-updates", empty files, only while sending data or
-// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "no-recap", "opens", "language", settings, "languages", empty, while the site lets it speak another language than English, "per-game", the same for the overlay's place in each game, "me", the SteamID this PC is paired with, "sent-…", what the site already has (news.rs), and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
+// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "no-recap", "opens", "language", settings, "languages", empty, while the site lets it speak another language than English, "per-game", the same for the overlay's place in each game, "me", the SteamID this PC is paired with, "sent-…", what the site already has (news.rs), "traffic", how much data went out and in (traffic.rs), "data-use", empty, while the site lets our window show that, and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
 use crate::lang::LANGS;
 use crate::win;
 use std::path::PathBuf;
@@ -30,6 +30,7 @@ pub fn forget() {
     let _ = std::fs::remove_file(dir().join("me"));
     set_languages(false);
     set_per_game(false);
+    crate::traffic::show(false);
     for what in ["sent-games", "sent-friends"] {
         let _ = std::fs::remove_file(dir().join(what));
     }
@@ -163,6 +164,25 @@ pub fn save_times(s: &str) {
 fn whole(file: &str, s: &str) {
     let new = dir().join(format!("{file}.new"));
     let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(&new, s)).and_then(|_| std::fs::rename(&new, dir().join(file)));
+}
+
+/// How much data went out and in, as traffic.rs writes it
+pub fn traffic() -> Option<String> {
+    if cfg!(test) { None } else { std::fs::read_to_string(dir().join("traffic")).ok() }
+}
+pub fn save_traffic(s: &str) {
+    if !cfg!(test) {
+        whole("traffic", s);
+    }
+}
+/// May the window show it? The site says so
+pub fn data_use() -> bool {
+    dir().join("data-use").exists()
+}
+pub fn set_data_use(on: bool) {
+    if data_use() != on {
+        turn("data-use", !on); // a file that's there while it's on
+    }
 }
 
 /// What the site has confirmed it has, as news.rs writes it
