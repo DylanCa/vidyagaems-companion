@@ -1,5 +1,5 @@
 // What is kept on this PC, in %APPDATA%\Vidyagaems Helper: "look", the look of our window as the site sent it, "overlay", where the overlay was left and its settings, "keys", its shortcuts, "paused" and "no-updates", empty files, only while sending data or
-// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "friends", "no-recap", "opens", settings, and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
+// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "no-recap", "opens", settings, and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
 use crate::win;
 use std::path::PathBuf;
 
@@ -54,10 +54,10 @@ pub enum Kind {
     /// How long the game was in front, in a session
     Times,
     Facts,
-    /// Friends' activity: off until it's turned on
+    /// Friends' activity
     Friends,
 }
-/// And the file that's there while it's off (for friends: on)
+/// And the file that's there while it's off
 pub const KINDS: [(Kind, &str); 7] = [
     (Kind::Game, "no-game"),
     (Kind::Playtime, "no-playtime"),
@@ -65,14 +65,14 @@ pub const KINDS: [(Kind, &str); 7] = [
     (Kind::Sessions, "no-sessions"),
     (Kind::Times, "no-times"),
     (Kind::Facts, "no-facts"),
-    (Kind::Friends, "friends"),
+    (Kind::Friends, "no-friends"),
 ];
 /// Is this kind on? It's only sent when "Send data" is on too
 pub fn kind(k: Kind) -> bool {
-    dir().join(KINDS[k as usize].1).exists() == (k == Kind::Friends)
+    !dir().join(KINDS[k as usize].1).exists()
 }
 pub fn set_kind(k: Kind, on: bool) {
-    turn(KINDS[k as usize].1, on != (k == Kind::Friends));
+    turn(KINDS[k as usize].1, on);
 }
 /// Are play sessions kept from the site, and since when
 pub fn sessions_off() -> Option<u64> {
@@ -94,10 +94,10 @@ pub enum Opens {
     Overlay,
     Browser,
 }
-pub const OPENS: [(Opens, &str); 3] = [(Opens::Nothing, "Do nothing"), (Opens::Overlay, "Show the overlay"), (Opens::Browser, "Open its guide")];
+pub const OPENS: [(Opens, &str); 3] = [(Opens::Nothing, "Nothing"), (Opens::Overlay, "Show overlay"), (Opens::Browser, "Open guide")];
 pub fn opens() -> Opens {
     let kept = std::fs::read_to_string(dir().join("opens")).ok().and_then(|n| n.trim().parse::<usize>().ok());
-    kept.and_then(|n| OPENS.get(n)).map_or(Opens::Nothing, |o| o.0)
+    kept.and_then(|n| OPENS.get(n)).map_or(Opens::Overlay, |o| o.0)
 }
 pub fn set_opens(what: Opens) {
     let n = OPENS.iter().position(|o| o.0 == what).unwrap_or(0);

@@ -1,5 +1,5 @@
 // What you see: an icon beside the clock with a dot (green: sends data, yellow: connected, nothing to send, red: not connected)
-// and a menu, and one small window beside it: the code to pair this PC, then what is sent, as it's sent.
+// with a small menu, and one small window beside it: the code to pair this PC, then what is sent, as it's sent.
 // Drawn by Windows itself, no browser inside, in the look picked on the site (look.rs). It has no title bar: it moves from
 // anywhere but its buttons.
 use crate::link::{self, Ask, Status};
@@ -43,8 +43,8 @@ const GEAR: usize = 8;
 const BACK_TO: usize = 9;
 const OPEN: usize = 10;
 pub const UNPAIR: usize = 11;
-const SITE: usize = 12;
-const CODE_AT: usize = 14;
+pub const SITE: usize = 12;
+pub const CODE_AT: usize = 14;
 pub const STARTS: usize = 15;
 const QUIT: usize = 16;
 const COPY: usize = 17;
@@ -53,11 +53,9 @@ pub const SENDS: usize = 19;
 pub const UPDATES: usize = 20;
 const CHECK: usize = 23;
 const OVERLAY_OPEN: usize = 21; // or close
-const OVERLAY_DONE: usize = 27;
-const OVERLAY_SKIP: usize = 28;
-pub const OVERLAY_KEYS: usize = 29;
 pub const KINDS: usize = 60; // and the next ones, as in keep::KINDS
-const CHOOSE: usize = 40;
+pub const KEYS: usize = 80; // and the next ones, as in keys.rs
+pub const OVERLAY_SETTINGS: usize = 40;
 pub const RECAPS: usize = 41;
 pub const OPENS: usize = 50; // and the next ones, as in keep::OPENS
 pub const OVERLAY_THROUGH: usize = 22;
@@ -66,11 +64,11 @@ pub const OVERLAY_SOUND: usize = 25;
 pub const OVERLAY_BIG: usize = 26;
 pub const OVERLAY_SIZE: usize = 30; // and the next ones, as in keep::SIZES
 const LINE: usize = 100; // and the next ones: the lines of what was sent
-pub const LISTS: usize = 200; // and the next ones: what opens a list on the settings page
+pub const LISTS: usize = 200; // and the next ones: rows with a choice on the settings page
 
 /// The window, before the screen's scale
 const WIDTH: i32 = 380;
-const HEIGHT_CODE: i32 = 268;
+const HEIGHT_CODE: i32 = 308;
 const HEIGHT: i32 = 504;
 /// The details of a line: where they scroll, and where the scroll bar is
 const HELD: [i32; 4] = [14, 58, 352, 432];
@@ -94,6 +92,7 @@ struct App {
     tabs: [HWND; TABS.len()],
     rows: [HWND; ROWS.len()],
     lines: [HWND; KEPT],
+    choices: [HWND; settings::CHOICES],
     icons: [HICON; 2],
     taskbar: u32, // said when Explorer starts again: the icon is gone then
 }
@@ -120,15 +119,12 @@ const BUTTONS: [(usize, &str, &[Page], [i32; 4]); 10] = [
     (SENDS, "Send data", &[Main], [20, 380, 340, 36]),
     (SETTINGS, "Manage PCs on the site", &[Main], [195, 430, 171, 34]),
     (OVERLAY_OPEN, "", &[Main], [14, 430, 171, 34]), // or hide it
-    (CHECK, "", &[Code, Settings], [14, 230, 352, 28]), // update.rs says what
+    (CHECK, "", &[Code], [14, 270, 352, 28]), // update.rs says what
     (CHECK, "", &[Main, Settings], [14, 468, 352, 28]),
     (BACK_TO, "Back", &[Settings, Details], [12, 13, 28, 28]),
     (GEAR, "Settings", &[Code, Main], [306, 13, 28, 28]),
     (ESC, "Close", &[Code, Main, Settings, Details], [338, 13, 28, 28]),
 ];
-/// How high a row of the settings page is, and one with a note
-const ROW: i32 = 38;
-const ROW_NOTED: i32 = 44;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -141,6 +137,8 @@ thread_local! {
     static OPENED: RefCell<Option<Opened>> = const { RefCell::new(None) };
     /// The button under the mouse
     static HOVER: Cell<HWND> = const { Cell::new(null_mut()) };
+    /// Someone clicked "Unpair", then: once more does it
+    static UNPAIRING: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Someone moved it: it stays there until the helper stops
     static MOVED: Cell<bool> = const { Cell::new(false) };
     /// When another window was clicked last: a click on our icon does that too
@@ -193,20 +191,29 @@ fn paired() -> bool {
 fn page() -> Page {
     if TAB_ON.get().is_some() { Settings } else if !paired() { Code } else if OPENED.with_borrow(|o| o.is_some()) { Details } else { Main }
 }
-/// Where the first row is: under the tabs, which are for a paired PC
-fn row_at() -> i32 {
-    if paired() { 104 } else { 62 }
-}
+/// Where the first row is, under the tabs
+const ROW_AT: i32 = 104;
 fn overlay_says() -> &'static str {
     if overlay::open() { "Hide overlay" } else { "Show overlay" }
 }
-fn row_high() -> i32 {
-    if tab().0 == settings::DATA { ROW_NOTED } else { ROW }
+pub fn unpairing() -> bool {
+    UNPAIRING.get().is_some_and(|at| at.elapsed() < Duration::from_secs(5))
 }
 /// The tab, and its rows
 fn tab() -> (usize, Vec<&'static settings::Row>) {
-    let on = TAB_ON.get().filter(|_| paired()).unwrap_or(0);
-    (on, ROWS.iter().filter_map(|r| settings::find(r.id)).filter(|r| r.tab == on && (paired() || settings::works(r.id, false))).collect())
+    let on = TAB_ON.get().unwrap_or(0);
+    (on, ROWS.iter().filter_map(|r| settings::find(r.id)).filter(|r| r.tab == on).collect())
+}
+
+/// The rows of the tab, and where each begins. Then where the last one ends
+fn rows() -> (Vec<(&'static settings::Row, i32)>, i32) {
+    let mut end = ROW_AT;
+    let place = |r: &'static settings::Row| {
+        let y = end;
+        end += r.high();
+        (r, y)
+    };
+    (tab().1.into_iter().map(place).collect(), end)
 }
 
 /// Makes the window (hidden) and the icon
@@ -229,10 +236,11 @@ pub fn start(asks: Sender<Ask>, checks: Sender<()>) -> isize {
             tabs: std::array::from_fn(|i| child("BUTTON", WS_TABSTOP | BS_OWNERDRAW as u32, TAB + i, TABS[i])),
             rows: ROWS.map(|r| child("BUTTON", WS_TABSTOP | BS_OWNERDRAW as u32, r.id, r.label)),
             lines: std::array::from_fn(|i| child("BUTTON", WS_TABSTOP | BS_OWNERDRAW as u32, LINE + i, "")),
+            choices: settings::choices().map(|c| child("BUTTON", WS_TABSTOP | BS_OWNERDRAW as u32, c.0, c.1)).collect::<Vec<_>>().try_into().unwrap(),
             icons: [null_mut(); 2],
             taskbar: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
         };
-        for b in app.buttons.into_iter().chain(app.tabs).chain(app.rows).chain(app.lines) {
+        for b in app.buttons.into_iter().chain(app.tabs).chain(app.rows).chain(app.lines).chain(app.choices) {
             SetWindowSubclass(b, Some(hovered), 1, 0);
         }
         APP.set(Some(app));
@@ -272,7 +280,7 @@ unsafe fn layout(hwnd: HWND) {
 /// As high as what it shows, beside our icon unless someone moved it
 unsafe fn fit(hwnd: HWND) {
     let px = scale(hwnd);
-    let (w, h) = (px(WIDTH), px(if paired() { HEIGHT } else { HEIGHT_CODE }));
+    let (w, h) = (px(WIDTH), px(if page() != Code { HEIGHT } else { HEIGHT_CODE }));
     let (mut is, mut icon) = (rect(0, 0, 0, 0), rect(0, 0, 0, 0));
     GetWindowRect(hwnd, &mut is);
     let known = Shell_NotifyIconGetRect(&NOTIFYICONIDENTIFIER { cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: hwnd, uID: 1, guidItem: std::mem::zeroed() }, &mut icon) == 0;
@@ -315,6 +323,13 @@ pub fn wait(hwnd: isize) {
     unsafe {
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+            if keys::waiting().is_some() && matches!(m.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                if keys::typed(m.wParam as VIRTUAL_KEY, m.lParam) {
+                    keys::update(hwnd as HWND, paired());
+                    update(hwnd as HWND);
+                }
+                continue;
+            }
             if m.message == WM_KEYDOWN && scrolled(hwnd as HWND, m.wParam as VIRTUAL_KEY) {
                 continue;
             }
@@ -437,7 +452,7 @@ unsafe fn update(hwnd: HWND) {
         _ => ("Can't reach the site. Trying again soon.", String::new()),
     };
     let page = page();
-    let Some((texts, buttons, tabs, all, lines)) = APP.with_borrow(|a| a.as_ref().map(|a| ([a.text, a.code], a.buttons, a.tabs, a.rows, a.lines))) else { return };
+    let Some((texts, buttons, tabs, all, lines, choices)) = APP.with_borrow(|a| a.as_ref().map(|a| ([a.text, a.code], a.buttons, a.tabs, a.rows, a.lines, a.choices))) else { return };
     let visible = |h: HWND, yes: bool| ShowWindow(h, if yes { SW_SHOWNA } else { SW_HIDE });
     SetWindowTextW(texts[0], wide(text).as_ptr());
     SetWindowTextW(texts[1], wide(&code).as_ptr());
@@ -451,20 +466,32 @@ unsafe fn update(hwnd: HWND) {
         if id == OVERLAY_OPEN {
             SetWindowTextW(h, wide(overlay_says()).as_ptr());
         }
-        let here = pages.contains(&page) && (id != CHECK || page != Settings || tab().0 != settings::DATA) && (id != CHECK || pages.contains(&Main) == paired()); // there are two of that one
+        let here = pages.contains(&page) && (id != CHECK || page != Settings || tab().0 != settings::DATA);
         visible(h, here && (![SETTINGS, COPY].contains(&id) || page == Main || !code.is_empty()));
     }
     for h in tabs {
-        visible(h, page == Settings && paired());
+        visible(h, page == Settings);
     }
-    let (px, rows, high) = (scale(hwnd), tab().1, row_high());
+    let (px, rows) = (scale(hwnd), rows().0);
     for (h, r) in all.into_iter().zip(&ROWS) {
-        let at = rows.iter().position(|o| o.id == r.id);
-        if let Some(i) = at {
-            MoveWindow(h, px(20), px(row_at() + i as i32 * high), px(340), px(high), 0);
+        let at = rows.iter().find(|o| o.0.id == r.id).map(|o| o.1);
+        if let Some(y) = at {
+            MoveWindow(h, px(20), px(y), px(340), px(r.high()), 0);
         }
-        visible(h, page == Settings && at.is_some());
+        visible(h, page == Settings && at.is_some() && !matches!(r.what, settings::What::Choice(..)));
         EnableWindow(h, settings::works(r.id, paired()) as i32);
+    }
+    for (h, c) in choices.into_iter().zip(settings::choices()) {
+        let place = rows.iter().find_map(|(r, y)| match &r.what {
+            settings::What::Choice(some, on) => some.iter().position(|o| o.0 == c.0).map(|i| (*r, *y, i as i32, some.len() as i32, on() == Some(c.0))),
+            _ => None,
+        });
+        if let Some((r, y, i, of, on)) = place {
+            MoveWindow(h, px(28 + i * 324 / of), px(y + 34), px(324 / of), px(32), 0);
+            EnableWindow(h, settings::works(r.id, paired()) as i32);
+            SetWindowTextW(h, wide(&if on { format!("{}, chosen", c.1) } else { c.1.into() }).as_ptr());
+        }
+        visible(h, page == Settings && place.is_some());
     }
     let said: Vec<String> = sent::with(|s| s.lines.iter().map(|l| format!("{}, {}", s.say(&l.what), l.at)).collect());
     for (i, h) in lines.into_iter().enumerate() {
@@ -476,10 +503,7 @@ unsafe fn update(hwnd: HWND) {
     // For screen readers: a row says what it's set to
     for h in buttons.into_iter().chain(all) {
         if let Some(r) = settings::find(GetDlgCtrlID(h) as usize) {
-            let on = match r.what {
-                settings::What::Switch(on) => if on() { "on".into() } else { "off".into() },
-                _ => r.value(),
-            };
+            let on = r.value();
             SetWindowTextW(h, wide(&format!("{}: {on}", r.label)).as_ptr());
         }
     }
@@ -518,17 +542,24 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
     let page = page();
     if page == Settings {
         draw::text(c.dc, fonts[TITLE_FONT], text, at(48, 13, 280, 28), DT_LEFT, "Settings");
-        let (rows, high) = (tab().1.len() as i32, row_high());
-        look.card(c, at(14, row_at() - 4, 352, rows * high + 8), px);
-        for i in 1..rows {
-            c.round(rect(px(28), px(row_at() + i * high), px(324), px(1).max(1)), 0.0, Fill::solid(look.line));
+        let (rows, end) = rows();
+        look.card(c, at(14, ROW_AT - 4, 352, end - ROW_AT + 8), px);
+        for (i, (r, y)) in rows.iter().enumerate() {
+            if i > 0 {
+                c.round(rect(px(28), px(*y), px(324), px(1).max(1)), 0.0, Fill::solid(look.line));
+            }
+            if let settings::What::Choice(..) = r.what {
+                draw::text(c.dc, fonts[TEXT], if settings::works(r.id, paired()) { text } else { muted }, at(28, y + 6, 324, 24), DT_LEFT, r.label);
+                c.round(at(28, y + 34, 324, 32), px(look.ctl()) as f32, Fill { colour: look.text, top: 0.07, low: 0.07 });
+            }
         }
-        if tab().0 == settings::DATA {
-            draw::lines(c.dc, fonts[SMALL], muted, at(22, row_at() + rows * high + 9, 336, 34), 2, "Off: not sent from now on. Delete what was sent on the site, in Settings › Account.");
-        }
-        if paired() {
-            c.round(at(14, 58, 352, 32), px(look.ctl()) as f32, Fill { colour: look.text, top: 0.07, low: 0.07 });
-        }
+        let tip = match tab().0 {
+            settings::DATA => "Off: not sent from now on. Delete what was sent on the site, in Settings › Account.",
+            settings::OVERLAY => "Click a shortcut, then press the keys. Backspace: off.",
+            _ => "",
+        };
+        draw::lines(c.dc, fonts[SMALL], muted, at(22, end + if tab().0 == settings::DATA { 9 } else { 7 }, 336, 34), 2, tip);
+        c.round(at(14, 58, 352, 32), px(look.ctl()) as f32, Fill { colour: look.text, top: 0.07, low: 0.07 });
         return;
     }
     if page == Details {
@@ -543,6 +574,7 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
     draw::text(c.dc, fonts[SMALL], muted, at(68, 29, 234, 18), DT_LEFT, line());
     if page == Code {
         look.card(c, at(14, 110, 352, 60), px);
+        draw::lines(c.dc, fonts[SMALL], muted, at(22, 227, 336, 34), 2, "It sends what you play and what your friends do on Steam. Choose what in Settings, under Data.");
         return;
     }
     sent::with(|s| {
@@ -667,10 +699,14 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
         c.round(rect(x, y, w, h), track, Fill::solid(back));
         let knob = h - px(6);
         c.round(rect(if on { x + w - knob - px(3) } else { x + px(3) }, y + px(3), knob, knob), track, Fill::solid(front));
+    } else if let Some(settings::What::Link) = row.map(|r| &r.what) {
+        c.arrow([(r.right - px(14)) as f32, r.bottom as f32 / 2.0], px(4) as f32, px(15) as f32 / 10.0, [1.0, 0.0], look.muted);
     } else if let Some(row) = row {
-        draw::text(c.dc, fonts[TEXT], muted, RECT { left: px(16) + draw::width(c.dc, fonts[TEXT], row.label), top: 0, right: r.right - px(26), bottom: r.bottom }, DT_RIGHT, &row.value());
-        let down = matches!(row.what, settings::What::List(..));
-        c.arrow([(r.right - px(14)) as f32, r.bottom as f32 / 2.0], px(4) as f32, px(15) as f32 / 10.0, if down { [0.0, 1.0] } else { [1.0, 0.0] }, look.muted);
+        let (value, waits) = (row.value(), id == UNPAIR && unpairing() || keys::waiting().is_some_and(|k| id == KEYS + k));
+        let wide = (draw::width(c.dc, fonts[SMALL], &value) + px(20)).min(r.right - px(28) - draw::width(c.dc, fonts[TEXT], row.label));
+        let at = rect(r.right - wide - px(8), px(6), wide, r.bottom - px(12));
+        c.round(at, round, if waits { Fill::solid(look.accent) } else { veil(0.07 + lit) });
+        draw::text(c.dc, fonts[SMALL], if waits { colour(look.on_accent()) } else { text }, at, DT_CENTER, &value);
     } else {
         match id {
             0 if d.hwndItem == APP.with_borrow(|a| a.as_ref().map_or(null_mut(), |a| a.code)) => draw::text(c.dc, fonts[CODE], text, r, DT_CENTER, &says),
@@ -693,6 +729,14 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
                     c.round(inside(px(3), px(3)), px((look.ctl() - 2).max(2)) as f32, Fill::solid(look.accent));
                 }
                 draw::text(c.dc, fonts[BUTTON], if on { colour(look.on_accent()) } else if hover { text } else { muted }, r, DT_CENTER, TABS[id - TAB]);
+            }
+            _ if settings::choices().any(|c| c.0 == id) => {
+                let on = ROWS.iter().any(|r| matches!(&r.what, settings::What::Choice(_, on) if on() == Some(id)));
+                if on {
+                    c.round(inside(px(3), px(3)), px((look.ctl() - 2).max(2)) as f32, Fill::solid(if off { look.muted } else { look.accent }));
+                }
+                let name = settings::choices().find(|c| c.0 == id).map_or("", |c| c.1);
+                draw::text(c.dc, fonts[BUTTON], if on { colour(look.on_accent()) } else if hover && !off { text } else { muted }, r, DT_CENTER, name);
             }
             _ if (LINE..LINE + KEPT).contains(&id) => {
                 c.round(r, round, veil(lit / 2.0));
@@ -789,56 +833,15 @@ unsafe fn copy(hwnd: HWND, text: &str) {
     CloseClipboard();
 }
 
+/// Of our icon: only what isn't a setting, those are in the window
 unsafe fn menu(hwnd: HWND) {
     let m = CreatePopupMenu();
-    let add = |flags: u32, id: usize, label: &str| AppendMenuW(m, flags, id, wide(label).as_ptr());
-    let paired = paired();
-    let tick = |on: bool| if on { MF_CHECKED } else { MF_STRING };
-    add(MF_GRAYED, 0, line());
-    add(MF_SEPARATOR, 0, "");
-    add(MF_STRING, SITE, "Open Vidyagaems");
-    add(MF_STRING, OPEN, if paired { "See what it sends" } else { "Pair this PC…" });
-    add(MF_SEPARATOR, 0, "");
-    if paired {
-        add(tick(keep::sends()), SENDS, "Send data");
-        add(MF_STRING, CHOOSE, "Choose what is sent…");
+    let add = |id: usize, label: &str| AppendMenuW(m, MF_STRING, id, wide(label).as_ptr());
+    add(OPEN, "Open");
+    if paired() {
+        add(OVERLAY_OPEN, overlay_says());
     }
-    add(tick(win::starts_with_windows()), STARTS, "Start with Windows");
-    add(tick(keep::updates()), UPDATES, "Update by itself");
-    add(MF_STRING, CHECK, "Check for updates");
-    if paired {
-        let (o, sub) = (keep::overlay(), CreatePopupMenu()); // goes with the menu
-        let into = |flags: u32, id: usize, label: &str| AppendMenuW(sub, flags, id, wide(label).as_ptr());
-        let open = overlay::open();
-        let with_key = |label: &str, key: usize| format!("{label}\t{}", keys::name(key));
-        into(MF_STRING, OVERLAY_OPEN, &with_key(if open { "Hide" } else { "Show" }, keys::SHOW));
-        let on = if open { MF_STRING } else { MF_GRAYED };
-        into(on, OVERLAY_DONE, &with_key("Mark what's at the top as done", keys::DONE));
-        into(on, OVERLAY_SKIP, &with_key("Skip what's at the top", keys::SKIP));
-        into(MF_STRING, OVERLAY_KEYS, "Shortcuts…");
-        into(MF_SEPARATOR, 0, "");
-        into(tick(o.bare), OVERLAY_BARE, "Straight on the game, no window");
-        into(if o.bare { MF_CHECKED | MF_GRAYED } else { tick(o.through) }, OVERLAY_THROUGH, "Let clicks through to the game");
-        into(MF_SEPARATOR, 0, "");
-        into(tick(!o.quiet), OVERLAY_SOUND, "Sound when you unlock something");
-        into(tick(!o.small), OVERLAY_BIG, "Show unlocks big");
-        into(MF_SEPARATOR, 0, "");
-        for (i, (size, name)) in keep::SIZES.iter().enumerate() {
-            into(tick(o.size == *size), OVERLAY_SIZE + i, name);
-        }
-        add(MF_POPUP, sub as usize, "Overlay");
-        let starts = CreatePopupMenu();
-        for (i, (what, name)) in keep::OPENS.iter().enumerate() {
-            AppendMenuW(starts, tick(keep::opens() == *what), OPENS + i, wide(name).as_ptr());
-        }
-        add(MF_POPUP, starts as usize, "When a game with a guide starts");
-        add(if settings::works(RECAPS, true) { tick(keep::recaps()) } else { MF_GRAYED }, RECAPS, "Recap when a game closes");
-        add(MF_STRING, UNPAIR, "Unpair this PC");
-    }
-    add(MF_SEPARATOR, 0, "");
-    add(MF_STRING, CODE_AT, "Source code");
-    add(MF_SEPARATOR, 0, "");
-    add(MF_STRING, QUIT, "Quit");
+    add(QUIT, "Quit");
     let mut at = POINT { x: 0, y: 0 };
     GetCursorPos(&mut at);
     SetForegroundWindow(hwnd); // else it stays open when you click elsewhere
@@ -846,19 +849,13 @@ unsafe fn menu(hwnd: HWND) {
     DestroyMenu(m);
 }
 
-/// The choices of a row of the settings page, under it
-unsafe fn list(hwnd: HWND, row: HWND, all: &[(usize, &str)], on: Option<usize>) {
-    let m = CreatePopupMenu();
-    for (id, label) in all {
-        AppendMenuW(m, if on == Some(*id) { MF_CHECKED } else { MF_STRING }, *id, wide(label).as_ptr());
-    }
-    let mut r = rect(0, 0, 0, 0);
-    GetWindowRect(row, &mut r);
-    TrackPopupMenu(m, TPM_RIGHTALIGN, r.right, r.bottom, 0, hwnd, null());
-    DestroyMenu(m);
-}
-
 unsafe fn chosen(hwnd: HWND, id: usize) {
+    let (waited, sure) = (keys::waiting(), unpairing());
+    keys::wait_for(None);
+    UNPAIRING.set(None);
+    if waited.is_some() {
+        keys::update(hwnd, paired());
+    }
     match id {
         ESC => {
             ShowWindow(hwnd, SW_HIDE);
@@ -883,6 +880,10 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             });
         }
         OPEN => open_window(hwnd),
+        UNPAIR if !sure => {
+            UNPAIRING.set(Some(Instant::now()));
+            update(hwnd);
+        }
         UNPAIR => {
             OPENED.set(None);
             TAB_ON.set(None); // the next thing to see is a code
@@ -907,9 +908,14 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             keep::send(!keep::sends()); // link.rs sees it within two seconds
             update(hwnd);
         }
-        CHOOSE => {
+        OVERLAY_SETTINGS => {
             open_window(hwnd);
-            TAB_ON.set(Some(settings::DATA));
+            TAB_ON.set(Some(settings::OVERLAY));
+            update(hwnd);
+        }
+        _ if (KEYS..KEYS + 3).contains(&id) => {
+            keys::wait_for(Some(id - KEYS).filter(|k| waited != Some(*k)));
+            keys::update(hwnd, paired());
             update(hwnd);
         }
         _ if (KINDS..KINDS + keep::KINDS.len()).contains(&id) => {
@@ -937,9 +943,6 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             overlay::toggle();
             update(hwnd);
         }
-        OVERLAY_DONE => overlay::press("tick"),
-        OVERLAY_SKIP => overlay::press("skip"),
-        OVERLAY_KEYS => keys::open(hwnd),
         OVERLAY_THROUGH | OVERLAY_BARE | OVERLAY_SOUND | OVERLAY_BIG | OVERLAY_SIZE.. => {
             let mut o = keep::overlay();
             match id {
@@ -979,7 +982,8 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_TIMER => {
             if IsWindowVisible(hwnd) == 0 {
                 KillTimer(hwnd, 1);
-            } else if page() == Main {
+            } else if page() == Main || UNPAIRING.get().is_some() && !unpairing() {
+                UNPAIRING.set(None);
                 update(hwnd);
             }
         }
@@ -1001,7 +1005,14 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             layout(hwnd);
             update(hwnd);
         }
-        WM_ACTIVATE => LEFT.set((w & 0xffff == 0).then(Instant::now)),
+        WM_ACTIVATE => {
+            LEFT.set((w & 0xffff == 0).then(Instant::now));
+            if w & 0xffff == 0 && keys::waiting().is_some() {
+                keys::wait_for(None);
+                keys::update(hwnd, paired());
+                update(hwnd);
+            }
+        }
         WM_NCHITTEST => {
             let mut at = POINT { x: l as i16 as i32, y: (l >> 16) as i16 as i32 };
             ScreenToClient(hwnd, &mut at);
@@ -1025,8 +1036,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             });
             update(hwnd);
         }
-        WM_NCLBUTTONDBLCLK | WM_NCRBUTTONDOWN => {}
-        WM_NCRBUTTONUP => menu(hwnd),
+        WM_NCLBUTTONDBLCLK | WM_NCRBUTTONDOWN | WM_NCRBUTTONUP => {}
         WM_MOVING => MOVED.set(true),
         WM_SETTINGCHANGE => update(hwnd), // perhaps Windows went from dark to light
         SHOW => open_window(hwnd),
@@ -1035,10 +1045,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             keys::update(hwnd, paired());
         }
         WM_HOTKEY => keys::pressed(w),
-        WM_COMMAND => match settings::find(w & 0xffff).map(|r| &r.what) {
-            Some(settings::What::List(all, on)) => list(hwnd, l as HWND, all, on()),
-            _ => chosen(hwnd, w & 0xffff),
-        },
+        WM_COMMAND => chosen(hwnd, w & 0xffff),
         WM_CLOSE => {
             ShowWindow(hwnd, SW_HIDE);
         }

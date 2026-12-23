@@ -1,7 +1,7 @@
 // What Steam's own library knows, for the paired account only:
 //   facts     appcache\appinfo\*.vdf: a game's tags, release date, reviews, controller and Steam Deck support
 //   friends   userdata\<account>\config\librarycache\<app>.json: the activity Steam showed on a game's page in its library.
-//             Friends' unlocks, first times, wishlists and reviews, only when "Send friends' activity" is on (off by default)
+//             Friends' unlocks, first times, wishlists and reviews, unless that's switched off
 use crate::vdf::{self, Node};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
