@@ -345,6 +345,8 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             if opened.is_some() && steam.now().playing != opened {
                 opened = None;
                 overlay::close();
+                overlaid = Some(false); // told at once: the site would send the next step, and open it again
+                out.push(json!({ "t": "overlay", "open": false }));
             }
             // A game starts, not one that already ran when we connected
             if let Some(app) = steam.now().playing {
