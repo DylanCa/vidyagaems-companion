@@ -11,8 +11,27 @@ concurrency:
   group: release
 
 jobs:
+  key:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      public: ${{ steps.key.outputs.public }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - id: key
+        env:
+          SIGN_KEY: ${{ secrets.SIGN_KEY }}
+        run: |
+          public=$(bash installer/sign.sh)
+          [ ${#public} = 128 ] && echo "public=$public" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: key
     uses: ./.github/workflows/build.yml
+    with:
+      update_key: ${{ needs.key.outputs.public }}
 
   publish:
     needs: build
@@ -37,9 +56,12 @@ jobs:
         with:
           subject-path: Vidyagaems-Helper-*-Setup.exe
       - name: Publish
+        env:
+          SIGN_KEY: ${{ secrets.SIGN_KEY }}
         run: |
-          v="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-          gh release create "$v" Vidyagaems-Helper-*-Setup.exe* --target "$GITHUB_SHA" --title "$v" --notes "$(git log -1 --format=%s)"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1); v="v$version"
+          bash installer/sign.sh "$version" "Vidyagaems-Helper-$version-Setup.exe" > update.txt
+          gh release create "$v" Vidyagaems-Helper-*-Setup.exe* update.txt --target "$GITHUB_SHA" --title "$v" --notes "$(git log -1 --format=%s)"
       - name: Put dev back on main, unless it has newer work
         run: |
           if git diff --quiet origin/main origin/dev; then git push --force-with-lease=dev:"$(git rev-parse origin/dev)" origin origin/main:refs/heads/dev

@@ -4,6 +4,9 @@ on:
   pull_request:
     branches: [dev]
   workflow_call:
+    inputs:
+      update_key: # goes inside the helper, to check updates with (src/update.rs)
+        type: string
 permissions:
   contents: read
 
@@ -18,8 +21,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - run: cargo test --locked
+      - run: cargo test --locked -- --include-ignored
       - run: cargo build --release --locked
+        env:
+          UPDATE_KEY: ${{ inputs.update_key }}
       - name: The installer
         run: |
           nsis="/c/Program Files (x86)/NSIS/makensis.exe"
@@ -32,10 +37,15 @@ jobs:
         shell: pwsh
         run: |
           $dir = "$env:LOCALAPPDATA\Programs\Vidyagaems Helper"; $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
-          Start-Process (Get-Item Vidyagaems-Helper-*-Setup.exe).FullName /S -Wait
+          $setup = (Get-Item Vidyagaems-Helper-*-Setup.exe).FullName
+          Start-Process $setup /S -Wait
           if (-not (Get-ItemProperty $run)."Vidyagaems Helper") { throw "doesn't start with Windows" }
           $p = Start-Process "$dir\vidyagaems-helper.exe" "--quiet" -PassThru; Start-Sleep 5
           if ($p.HasExited) { throw "it stopped" }
+          Start-Process $setup "/S /update" -Wait; Start-Sleep 5
+          if (-not $p.HasExited) { throw "the old one still runs after an update" }
+          $p = Get-Process vidyagaems-helper -ErrorAction SilentlyContinue
+          if (-not $p) { throw "it didn't come back after an update" }
           Start-Process "$dir\uninstall.exe" "/S _?=$dir" -Wait
           if (-not $p.HasExited -or (Test-Path "$dir\vidyagaems-helper.exe") -or (Get-ItemProperty $run)."Vidyagaems Helper") { throw "something is left" }
       - uses: actions/upload-artifact@v5

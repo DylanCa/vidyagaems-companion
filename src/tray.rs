@@ -42,6 +42,7 @@ const QUIT: usize = 16;
 const COPY: usize = 17;
 const SETTINGS: usize = 18;
 const SENDS: usize = 19;
+const UPDATES: usize = 20;
 
 /// The window, before the screen's scale
 const WIDTH: i32 = 400;
@@ -171,6 +172,15 @@ pub fn wait(hwnd: isize) {
 pub fn show(hwnd: isize, status: Status) {
     *NOW.lock().unwrap_or_else(|e| e.into_inner()) = status;
     unsafe { PostMessageW(hwnd as HWND, STATUS, 0, 0) };
+}
+
+/// From the updates' thread
+pub fn quit(hwnd: isize) {
+    unsafe { PostMessageW(hwnd as HWND, WM_COMMAND, QUIT, 0) };
+}
+
+pub fn visible(hwnd: isize) -> bool {
+    unsafe { IsWindowVisible(hwnd as HWND) != 0 }
 }
 
 fn line() -> &'static str {
@@ -380,6 +390,7 @@ unsafe fn menu(hwnd: HWND) {
         add(tick(keep::sends()), SENDS, "Send data");
     }
     add(tick(win::starts_with_windows()), STARTS, "Start with Windows");
+    add(tick(keep::updates()), UPDATES, "Update by itself");
     if paired {
         add(MF_STRING, UNPAIR, "Unpair this PC");
     }
@@ -424,6 +435,7 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             keep::send(!keep::sends()); // link.rs sees it within two seconds
             update(hwnd);
         }
+        UPDATES => keep::update(!keep::updates()),
         QUIT => {
             DestroyWindow(hwnd);
         }
