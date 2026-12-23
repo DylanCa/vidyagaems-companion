@@ -28,6 +28,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          ssh-key: ${{ secrets.DEV_KEY }} # the only key that may push to dev, for the last step
       - uses: actions/download-artifact@v6
         with:
           name: installer
