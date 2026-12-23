@@ -5,13 +5,13 @@
 //   games   [app, minutes, last played, last two weeks] each    hello   whose account this PC is paired with
 //   changed the running game has new achievements               read    which achievements are unlocked in these games?
 //   achs    the answer to read                                  unpaired
-//   set     our two settings, as they are now               set     change them: send data, start with Windows
-//   bye     unpaired here                                   names   the names of games we sent the numbers of, for our window
+//   set     is "send data" on                               names   the names of games we sent the numbers of, for our window
+//   bye     unpaired here
+// The site can't change anything here: the settings are only in our window and menu (tray.rs).
 // While "send data" is off, or when Steam is signed in to another account than the paired one, the site is only told that Steam isn't running.
 use crate::keep;
 use crate::sent;
 use crate::steam::{Achievements, Steam};
-use crate::win;
 use serde_json::{json, Value};
 use std::net::TcpStream;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -188,7 +188,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
     let mut mine: Option<String> = None; // the paired account
     let mut looked: Option<Instant> = None;
     let mut shown: Option<Status> = None;
-    let mut told: Option<(bool, bool)> = None; // our settings, as the site knows them
+    let mut told: Option<bool> = None; // "send data", as the site knows it
     sent::with(|s| s.stop());
     loop {
         let m = match listen(ws, &mut heard) {
@@ -202,15 +202,6 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
                 fresh = true;
             }
             Some("unpaired") => return End::Unpaired,
-            Some("set") => {
-                if let Some(on) = m["send"].as_bool() {
-                    keep::send(on);
-                }
-                if let Some(on) = m["start"].as_bool() {
-                    win::start_with_windows(on);
-                }
-                told = None; // an answer in any case
-            }
             Some("names") => sent::with(|s| {
                 for (app, name) in m["names"].as_object().into_iter().flatten().take(200) {
                     if let (Ok(app), Some(name)) = (app.parse(), name.as_str()) {
@@ -238,11 +229,11 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             let _ = ws.close(None);
             return End::Unpaired;
         }
-        let set = (keep::sends(), win::starts_with_windows());
-        if mine.is_some() && told != Some(set) {
-            fresh |= told.is_none_or(|t| t.0 != set.0); // sending was turned on or off: everything again, or that there's nothing
-            told = Some(set);
-            if say(ws, json!({ "t": "set", "send": set.0, "start": set.1 })).is_err() {
+        let sends = keep::sends();
+        if mine.is_some() && told != Some(sends) {
+            fresh = true; // turned on or off: everything again, or that there's nothing
+            told = Some(sends);
+            if say(ws, json!({ "t": "set", "send": sends })).is_err() {
                 return End::Lost;
             }
         }
@@ -252,7 +243,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
         looked = Some(Instant::now());
         let changes = steam.look();
         let right = steam.now().steamid() == mine;
-        let ours = right && set.0;
+        let ours = right && sends;
         let mut out = Vec::new();
         if changes.now || fresh {
             out.push(now(&steam, ours));
@@ -280,7 +271,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             }
         }
         let status = match steam.now().account {
-            _ if !set.0 => Status::Paused,
+            _ if !sends => Status::Paused,
             None => Status::NoSteam,
             Some(_) if !right => Status::OtherAccount,
             Some(_) if sent::with(|s| s.sending()) => Status::Sending,

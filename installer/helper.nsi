@@ -2,10 +2,11 @@
 ; makensis -DVERSION=2.0.0 -DEXE=<path of vidyagaems-helper.exe> installer/helper.nsi
 Unicode true
 !include MUI2.nsh
+!include FileFunc.nsh
 !define NAME "Vidyagaems Helper"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\VidyagaemsHelper"
 Name "${NAME}"
-OutFile "..\Vidyagaems-Helper-Setup.exe"
+OutFile "..\Vidyagaems-Helper-${VERSION}-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\${NAME}"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
@@ -46,6 +47,26 @@ Section
   WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
 SectionEnd
 
+; With /update the helper started us (src/update.rs) and quit: it comes back, also when the update failed
+!macro BACK
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/update" $1
+  IfErrors end
+  StrCpy $2 "--quiet"
+  ${GetOptions} $0 "/window" $1
+  IfErrors +2
+  StrCpy $2 ""
+  Exec '"$INSTDIR\vidyagaems-helper.exe" --updated $2'
+  end:
+!macroend
+Function .onInstSuccess
+  !insertmacro BACK
+FunctionEnd
+Function .onInstFailed
+  !insertmacro BACK
+FunctionEnd
+
 Section Uninstall
   nsExec::Exec 'taskkill /F /IM vidyagaems-helper.exe'
   Pop $0
@@ -56,6 +77,7 @@ Section Uninstall
   Delete "$SMPROGRAMS\${NAME}.lnk"
   Delete "$APPDATA\${NAME}\key"
   Delete "$APPDATA\${NAME}\paused"
+  Delete "$APPDATA\${NAME}\no-updates"
   RMDir "$APPDATA\${NAME}"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${NAME}"
   DeleteRegKey HKCU "${UNINSTALL}"
