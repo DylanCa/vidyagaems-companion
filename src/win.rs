@@ -1,12 +1,19 @@
-// The few things asked of Windows itself: the registry, encrypting the key, starting with Windows, downloading an update.
+// The few things asked of Windows itself: the registry, whose window is in front and when something was last touched, encrypting the key, starting with Windows, downloading an update.
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, STILL_ACTIVE};
+use std::sync::Mutex;
+use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, FILETIME, STILL_ACTIVE, SYSTEMTIME};
 use windows_sys::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
 use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
 use windows_sys::Win32::System::Registry::*;
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows_sys::Win32::System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+use windows_sys::Win32::UI::Input::XboxController::XInputGetState;
+use windows_sys::Win32::UI::Input::{GetRawInputDeviceInfoW, GetRawInputDeviceList, RAWINPUTDEVICELIST, RIDI_DEVICEINFO, RIDI_DEVICENAME, RID_DEVICE_INFO, RIM_TYPEHID};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 /// Text for Windows: UTF-16, ends with a zero
 pub fn wide(s: &str) -> Vec<u16> {
@@ -18,6 +25,75 @@ pub fn clock() -> String {
     let mut buf = [0u16; 40];
     let n = unsafe { GetTimeFormatEx(null(), TIME_NOSECONDS, null(), null(), buf.as_mut_ptr(), buf.len() as i32) };
     String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize])
+}
+
+/// Unix time
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// "2026-12-22 21:05:54" on this PC's clock, as unix time
+pub fn unix(at: &str) -> Option<u64> {
+    let n: Vec<u16> = at.split(['-', ' ', ':']).map_while(|n| n.parse().ok()).collect();
+    let &[year, month, day, hour, minute, second] = &n[..] else { return None };
+    let local = SYSTEMTIME { wYear: year, wMonth: month, wDayOfWeek: 0, wDay: day, wHour: hour, wMinute: minute, wSecond: second, wMilliseconds: 0 };
+    unsafe {
+        let (mut utc, mut t): (SYSTEMTIME, FILETIME) = std::mem::zeroed();
+        if TzSpecificLocalTimeToSystemTime(null(), &local, &mut utc) == 0 || SystemTimeToFileTime(&utc, &mut t) == 0 {
+            return None;
+        }
+        // From 1601, in tenths of a microsecond
+        (((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) / 10_000_000).checked_sub(11_644_473_600)
+    }
+}
+
+/// The program whose window is in front, as a number. Which program that is isn't looked up
+pub fn pid_in_front() -> u32 {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+    pid
+}
+
+/// Seconds since the mouse, the keyboard or a controller was touched. 0 as well when it's `far` or longer and there's a
+/// controller Windows says nothing about (not Xbox's kind): someone may be playing with it.
+pub fn idle(far: u64) -> u64 {
+    static PADS: Mutex<([u32; 4], u32)> = Mutex::new(([0; 4], 0)); // how often each changed, and when that was last seen
+    unsafe {
+        let now = GetTickCount();
+        let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: now };
+        GetLastInputInfo(&mut last);
+        let mut pads = PADS.lock().unwrap_or_else(|e| e.into_inner());
+        for i in 0..4 {
+            let mut state = std::mem::zeroed();
+            if XInputGetState(i as u32, &mut state) == 0 && state.dwPacketNumber != pads.0[i] {
+                pads.0[i] = state.dwPacketNumber;
+                pads.1 = now;
+            }
+        }
+        // These go round after 49 days
+        let quiet = now.wrapping_sub(last.dwTime).min(now.wrapping_sub(pads.1)) as u64 / 1000;
+        if quiet >= far && other_pad() { 0 } else { quiet }
+    }
+}
+unsafe fn other_pad() -> bool {
+    let (mut n, one) = (0, size_of::<RAWINPUTDEVICELIST>() as u32);
+    GetRawInputDeviceList(null_mut(), &mut n, one);
+    let mut list: Vec<RAWINPUTDEVICELIST> = vec![std::mem::zeroed(); n as usize + 8];
+    n = list.len() as u32;
+    let got = GetRawInputDeviceList(list.as_mut_ptr(), &mut n, one);
+    list.iter().take(if got == u32::MAX { 0 } else { got as usize }).filter(|d| d.dwType == RIM_TYPEHID).any(|d| {
+        let mut info: RID_DEVICE_INFO = std::mem::zeroed();
+        let mut size = size_of::<RID_DEVICE_INFO>() as u32;
+        info.cbSize = size;
+        GetRawInputDeviceInfoW(d.hDevice, RIDI_DEVICEINFO, (&raw mut info).cast(), &mut size);
+        let hid = info.Anonymous.hid;
+        if (hid.usUsagePage, matches!(hid.usUsage, 4 | 5)) != (1, true) {
+            return false; // not a joystick or gamepad
+        }
+        let (mut name, mut len) = ([0u16; 300], 300);
+        GetRawInputDeviceInfoW(d.hDevice, RIDI_DEVICENAME, name.as_mut_ptr().cast(), &mut len);
+        !String::from_utf16_lossy(&name).contains("IG_") // what Windows puts in the name of Xbox's kind
+    })
 }
 
 // ---------- the registry, only the current user's part ----------

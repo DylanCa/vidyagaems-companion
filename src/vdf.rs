@@ -1,6 +1,7 @@
 // Steam's KeyValues files, the two ways Steam writes them:
 //   - text (localconfig.vdf, libraryfolders.vdf, appmanifest_*.acf):  "key" "value"  and  "key" { … }
 //   - binary (appcache/stats/*.bin): a type byte, a key ending in 0, then the value; 0x08 closes a map
+//     In appcache/appinfo the key is a number instead: its place in the file's list of keys
 // Both are read into the same tree. Keys keep their case; `get` ignores it, like Steam does.
 
 #[derive(Debug, Clone, PartialEq)]
@@ -138,11 +139,14 @@ fn text_map(t: &mut Tokens, nested: bool) -> Vec<(String, Node)> {
 // ---- binary ----
 
 pub fn parse_binary(b: &[u8]) -> Option<Node> {
-    let mut i = 0;
-    Some(Node::Map(bin_map(b, &mut i, 0)?))
+    Some(Node::Map(bin_map(b, &mut 0, 0, None)?))
+}
+/// Keys as numbers, into this list
+pub fn parse_keyed(b: &[u8], keys: &[String]) -> Option<Node> {
+    Some(Node::Map(bin_map(b, &mut 0, 0, Some(keys))?))
 }
 
-fn cstr(b: &[u8], i: &mut usize) -> Option<String> {
+pub fn cstr(b: &[u8], i: &mut usize) -> Option<String> {
     let end = b.get(*i..)?.iter().position(|&c| c == 0)? + *i;
     let s = String::from_utf8_lossy(&b[*i..end]).into_owned();
     *i = end + 1;
@@ -155,7 +159,7 @@ fn take<const N: usize>(b: &[u8], i: &mut usize) -> Option<[u8; N]> {
     Some(v)
 }
 
-fn bin_map(b: &[u8], i: &mut usize, depth: usize) -> Option<Vec<(String, Node)>> {
+fn bin_map(b: &[u8], i: &mut usize, depth: usize, keys: Option<&[String]>) -> Option<Vec<(String, Node)>> {
     if depth > 64 {
         return None;
     }
@@ -166,9 +170,12 @@ fn bin_map(b: &[u8], i: &mut usize, depth: usize) -> Option<Vec<(String, Node)>>
         if kind == 0x08 || kind == 0x0B {
             return Some(items);
         }
-        let key = cstr(b, i)?;
+        let key = match keys {
+            Some(k) => k.get(u32::from_le_bytes(take::<4>(b, i)?) as usize)?.clone(),
+            None => cstr(b, i)?,
+        };
         let value = match kind {
-            0x00 => Node::Map(bin_map(b, i, depth + 1)?),
+            0x00 => Node::Map(bin_map(b, i, depth + 1, keys)?),
             0x01 => Node::Str(cstr(b, i)?),
             0x02 | 0x04 | 0x06 => Node::Int(i32::from_le_bytes(take::<4>(b, i)?) as i64),
             0x03 => Node::Float(f32::from_le_bytes(take::<4>(b, i)?)),
