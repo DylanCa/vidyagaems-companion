@@ -53,6 +53,9 @@ const OVERLAY_OPEN: usize = 21; // or close
 const OVERLAY_DONE: usize = 27;
 const OVERLAY_SKIP: usize = 28;
 const OVERLAY_KEYS: usize = 29;
+const FRIENDS: usize = 40;
+const RECAPS: usize = 41;
+const OPENS: usize = 50; // and the next ones, as in keep::OPENS
 const OVERLAY_THROUGH: usize = 22;
 const OVERLAY_BARE: usize = 24;
 const OVERLAY_SOUND: usize = 25;
@@ -396,8 +399,8 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
             let dot = match l.what {
                 What::Playing(_) => look.green(),
                 What::Stopped(_) => look.muted,
-                What::Playtime(..) => look.blue(),
-                What::Changed(_) | What::Achievements(_) => look.accent,
+                What::Playtime(..) | What::Sessions(..) | What::Facts(_) => look.blue(),
+                What::Changed(_) | What::Achievements(_) | What::Friends(_) => look.accent,
             };
             c.round(at(28, y + 9, 7, 7), px(4) as f32, Fill::solid(dot));
             let times = if l.times > 1 { format!("  ×{}", l.times) } else { String::new() };
@@ -529,6 +532,11 @@ unsafe fn open(what: &str) {
     ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(what).as_ptr(), null(), null(), SW_SHOWNORMAL);
 }
 
+/// From any thread: a page of the site
+pub fn browse(url: &str) {
+    unsafe { open(url) };
+}
+
 unsafe fn copy(hwnd: HWND, text: &str) {
     let text = wide(text);
     if OpenClipboard(hwnd) == 0 {
@@ -559,6 +567,7 @@ unsafe fn menu(hwnd: HWND) {
     add(MF_SEPARATOR, 0, "");
     if paired {
         add(tick(keep::sends()), SENDS, "Send data");
+        add(tick(keep::friends()), FRIENDS, "Send friends' activity");
     }
     add(tick(win::starts_with_windows()), STARTS, "Start with Windows");
     add(tick(keep::updates()), UPDATES, "Update by itself");
@@ -584,6 +593,12 @@ unsafe fn menu(hwnd: HWND) {
             into(tick(o.size == *size), OVERLAY_SIZE + i, name);
         }
         add(MF_POPUP, sub as usize, "Overlay");
+        let starts = CreatePopupMenu();
+        for (i, (what, name)) in keep::OPENS.iter().enumerate() {
+            AppendMenuW(starts, tick(keep::opens() == *what), OPENS + i, wide(name).as_ptr());
+        }
+        add(MF_POPUP, starts as usize, "When a game with a guide starts");
+        add(tick(keep::recaps()), RECAPS, "Recap when a game closes");
         add(MF_STRING, UNPAIR, "Unpair this PC");
     }
     add(MF_SEPARATOR, 0, "");
@@ -628,6 +643,9 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             keep::send(!keep::sends()); // link.rs sees it within two seconds
             update(hwnd);
         }
+        FRIENDS => keep::set_friends(!keep::friends()),
+        RECAPS => keep::set_recaps(!keep::recaps()),
+        OPENS.. => keep::set_opens(keep::OPENS.get(id - OPENS).map_or(keep::Opens::Nothing, |o| o.0)),
         UPDATES => keep::update(!keep::updates()),
         CHECK => {
             APP.with_borrow(|a| a.as_ref().map(|a| a.checks.send(())));
