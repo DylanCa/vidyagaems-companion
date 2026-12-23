@@ -1,5 +1,5 @@
 // What is kept on this PC, in %APPDATA%\Vidyagaems Helper: "look", the look of our window as the site sent it, "overlay", where the overlay was left and its settings, "overlay-games", its place and size in each game, "keys", its shortcuts, "paused" and "no-updates", empty files, only while sending data or
-// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "no-recap", "opens", "language", settings, "languages", empty, while the site lets it speak another language than English, "me", the SteamID this PC is paired with, "sent-…", what the site already has (news.rs), and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
+// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "no-recap", "opens", "language", settings, "languages", empty, while the site lets it speak another language than English, "per-game", the same for the overlay's place in each game, "me", the SteamID this PC is paired with, "sent-…", what the site already has (news.rs), and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
 use crate::lang::LANGS;
 use crate::win;
 use std::path::PathBuf;
@@ -29,6 +29,7 @@ pub fn forget() {
     let _ = std::fs::remove_file(dir().join("look"));
     let _ = std::fs::remove_file(dir().join("me"));
     set_languages(false);
+    set_per_game(false);
     for what in ["sent-games", "sent-friends"] {
         let _ = std::fs::remove_file(dir().join(what));
     }
@@ -186,7 +187,16 @@ fn turn(off: &str, on: bool) {
     let _ = if on { std::fs::remove_file(off) } else { std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(off, "")) };
 }
 
-/// The game that runs, 0 for none: the overlay has a place and a size for each
+/// May the overlay have a place and a size for each game? The site says so
+pub fn set_per_game(on: bool) {
+    if dir().join("per-game").exists() != on {
+        turn("per-game", !on);
+    }
+}
+fn game() -> u32 {
+    if dir().join("per-game").exists() { GAME.load(Ordering::Relaxed) } else { 0 }
+}
+/// The game that runs, 0 for none
 static GAME: AtomicU32 = AtomicU32::new(0);
 pub fn set_game(app: Option<u32>) {
     GAME.store(app.unwrap_or(0), Ordering::Relaxed);
@@ -227,7 +237,7 @@ pub const SIZES: [(u32, &str); 3] = [(85, "Small"), (100, "Normal"), (130, "Larg
 
 pub fn overlay() -> Overlay {
     let o = read(&std::fs::read_to_string(dir().join("overlay")).unwrap_or_default());
-    match GAME.load(Ordering::Relaxed) {
+    match game() {
         0 => o,
         app => of_game(&games(), app, o),
     }
@@ -245,7 +255,7 @@ pub fn set_overlay(o: Overlay) {
     let flags = o.through as i32 | (o.bare as i32) << 1 | (o.quiet as i32) << 2 | (o.small as i32) << 3;
     let at = o.at.map(|(x, y)| format!(" {x} {y}")).unwrap_or_default();
     let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(dir().join("overlay"), format!("{} {flags}{at}", o.size)));
-    let app = GAME.load(Ordering::Relaxed);
+    let app = game();
     if app != 0 {
         whole("overlay-games", &with_game(&games(), app, o));
     }

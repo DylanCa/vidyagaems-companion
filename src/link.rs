@@ -270,6 +270,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
                 if keep::set_languages(m["languages"] == true) {
                     tray::speak(look::window());
                 }
+                keep::set_per_game(m["perGame"] == true);
                 overlay::connected(true);
             }
             Some("have") if mine.is_some() => {
