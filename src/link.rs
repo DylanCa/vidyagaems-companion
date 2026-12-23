@@ -6,10 +6,12 @@
 //   changed the running game has new achievements               read    which achievements are unlocked in these games?
 //   achs    the answer to read                                  unpaired
 //   set     is "send data" on                               names   the names of games we sent the numbers of, for our window
-//   bye     unpaired here
+//   overlay is it open; "I finished the game"               overlay what the overlay shows, only text; close it (overlay.rs)
+//   bye     unpaired here                                   icon    a small picture for it
 // The site can't change anything here: the settings are only in our window and menu (tray.rs).
 // While "send data" is off, or when Steam is signed in to another account than the paired one, the site is only told that Steam isn't running.
 use crate::keep;
+use crate::overlay;
 use crate::sent;
 use crate::steam::{Achievements, Steam};
 use serde_json::{json, Value};
@@ -95,6 +97,7 @@ pub fn run(asks: Receiver<Ask>, show: impl Fn(Status)) {
                 continue;
             }
             End::Unpaired => {
+                overlay::close();
                 keep::forget();
                 key = None;
                 wanted = false;
@@ -109,9 +112,11 @@ pub fn run(asks: Receiver<Ask>, show: impl Fn(Status)) {
         if started.elapsed() > RETRY_MAX {
             retry = RETRY_FIRST;
         }
+        overlay::connected(false);
         show(Status::Offline);
         match asks.recv_timeout(retry) {
             Ok(Ask::Unpair) => {
+                overlay::close();
                 keep::forget(); // the site can't be told now: the PC stays in its list until it's removed there
                 key = None;
                 wanted = false;
@@ -189,6 +194,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
     let mut looked: Option<Instant> = None;
     let mut shown: Option<Status> = None;
     let mut told: Option<bool> = None; // "send data", as the site knows it
+    let mut overlaid: Option<bool> = None; // is the overlay open, as the site knows it
     sent::with(|s| s.stop());
     loop {
         let m = match listen(ws, &mut heard) {
@@ -200,7 +206,9 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             Some("hello") => {
                 mine = m["steamid"].as_str().map(str::to_string);
                 fresh = true;
+                overlay::connected(true);
             }
+            Some("overlay" | "icon") if mine.is_some() => overlay::hear(&m),
             Some("unpaired") => return End::Unpaired,
             Some("names") => sent::with(|s| {
                 for (app, name) in m["names"].as_object().into_iter().flatten().take(200) {
@@ -234,6 +242,13 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             fresh = true; // turned on or off: everything again, or that there's nothing
             told = Some(sends);
             if say(ws, json!({ "t": "set", "send": sends })).is_err() {
+                return End::Lost;
+            }
+        }
+        let (open, finished) = (overlay::open(), overlay::finished());
+        if mine.is_some() && (overlaid != Some(open) || finished.is_some()) {
+            overlaid = Some(open);
+            if say(ws, json!({ "t": "overlay", "open": open, "finished": finished })).is_err() {
                 return End::Lost;
             }
         }
