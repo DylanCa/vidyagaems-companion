@@ -550,6 +550,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             return if button { HTCLIENT } else { HTCAPTION } as LRESULT;
         }
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_CLOSE => close(),
         WM_LBUTTONUP => {
             let p = point(hwnd, l, false);
             let Some(s) = spots() else { return 0 };
