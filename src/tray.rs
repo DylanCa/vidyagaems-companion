@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const CLASS: &str = "VidyagaemsHelper";
-const TITLE: &str = "Vidyagaems Helper";
+const TITLE: &str = concat!("Vidyagaems Helper ", env!("CARGO_PKG_VERSION"));
 const SOURCE: &str = "https://github.com/DylanCa/vidyagaems-companion";
 const ICON: u32 = WM_APP; // the mouse on our icon
 const STATUS: u32 = WM_APP + 1; // another status

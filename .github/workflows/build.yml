@@ -26,12 +26,13 @@ jobs:
           [ -f "$nsis" ] || choco install nsis -y --no-progress
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           "$nsis" -V2 -DVERSION="$version" -DEXE="$(cygpath -aw target/release/vidyagaems-helper.exe)" installer/helper.nsi
-          sha256sum Vidyagaems-Helper-Setup.exe | tee Vidyagaems-Helper-Setup.exe.sha256
+          setup="Vidyagaems-Helper-$version-Setup.exe"
+          sha256sum "$setup" | tee "$setup.sha256"
       - name: It installs, starts and leaves nothing behind
         shell: pwsh
         run: |
           $dir = "$env:LOCALAPPDATA\Programs\Vidyagaems Helper"; $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
-          Start-Process .\Vidyagaems-Helper-Setup.exe /S -Wait
+          Start-Process (Get-Item Vidyagaems-Helper-*-Setup.exe).FullName /S -Wait
           if (-not (Get-ItemProperty $run)."Vidyagaems Helper") { throw "doesn't start with Windows" }
           $p = Start-Process "$dir\vidyagaems-helper.exe" "--quiet" -PassThru; Start-Sleep 5
           if ($p.HasExited) { throw "it stopped" }
@@ -40,6 +41,6 @@ jobs:
       - uses: actions/upload-artifact@v5
         with:
           name: installer
-          path: Vidyagaems-Helper-Setup.exe*
+          path: Vidyagaems-Helper-*-Setup.exe*
           if-no-files-found: error
           retention-days: 14

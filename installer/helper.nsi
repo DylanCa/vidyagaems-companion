@@ -5,7 +5,7 @@ Unicode true
 !define NAME "Vidyagaems Helper"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\VidyagaemsHelper"
 Name "${NAME}"
-OutFile "..\Vidyagaems-Helper-Setup.exe"
+OutFile "..\Vidyagaems-Helper-${VERSION}-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\${NAME}"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma

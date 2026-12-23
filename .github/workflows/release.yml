@@ -34,11 +34,11 @@ jobs:
       - name: Proof of where it was built
         uses: actions/attest-build-provenance@v3
         with:
-          subject-path: Vidyagaems-Helper-Setup.exe
+          subject-path: Vidyagaems-Helper-*-Setup.exe
       - name: Publish
         run: |
           v="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-          gh release create "$v" Vidyagaems-Helper-Setup.exe Vidyagaems-Helper-Setup.exe.sha256 --target "$GITHUB_SHA" --title "$v" --notes "$(git log -1 --format=%s)"
+          gh release create "$v" Vidyagaems-Helper-*-Setup.exe* --target "$GITHUB_SHA" --title "$v" --notes "$(git log -1 --format=%s)"
       - name: Put dev back on main, unless it has newer work
         run: |
           if git diff --quiet origin/main origin/dev; then git push --force-with-lease=dev:"$(git rev-parse origin/dev)" origin origin/main:refs/heads/dev

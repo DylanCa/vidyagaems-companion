@@ -4,7 +4,7 @@ A small Windows program for [Vidyagaems](https://vidyagaems.dylanca.dev). It rea
 
 ## Install
 
-1. Run `Vidyagaems-Helper-Setup.exe` from the [latest release](https://github.com/DylanCa/vidyagaems-companion/releases/latest). Windows may warn that the publisher is unknown: it isn't signed.
+1. Run the installer from the [latest release](https://github.com/DylanCa/vidyagaems-companion/releases/latest). Windows may warn that the publisher is unknown: it isn't signed.
 2. Type the code it shows on the site, in **Settings › Account**.
 
 ## Is it safe?
