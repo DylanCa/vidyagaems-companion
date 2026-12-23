@@ -2,7 +2,7 @@
 use crate::details::{self, long, Dot, Row, To};
 use crate::draw::{self, colour, rect, Canvas, Fill};
 use crate::look::Look;
-use crate::mine;
+use crate::{keep, mine};
 use crate::sent::{self, hours, thousands, Line};
 use crate::tray::{BOLD, BUTTON, SMALL, TEXT, TITLE_FONT};
 use crate::win;
@@ -16,7 +16,7 @@ type Px<'a> = &'a dyn Fn(i32) -> i32;
 pub const TABS: [(&str, i32); 4] = [("Home", 72), ("Sessions", 90), ("Achievements", 124), ("Log", 66)];
 pub const HOME: usize = 0;
 pub const ACHIEVEMENTS: usize = 2;
-pub const LOG: usize = 3;
+const LOG: usize = 3;
 
 /// What a list shows
 #[derive(Clone)]
@@ -81,7 +81,6 @@ impl View {
     /// Where it is in the window
     pub fn area(&self) -> [i32; 4] {
         match self.of {
-            Of::Tab(LOG) => [14, 154, 352, 362],
             Of::Tab(_) => [14, 100, 352, 416],
             _ => [14, 58, 352, 458],
         }
@@ -168,7 +167,7 @@ impl View {
         look.card(c, at(x, y, w, h), px);
         if self.rows.is_empty() {
             let says = match self.of {
-                Of::Tab(LOG) => "Nothing yet",
+                Of::Tab(LOG) => if keep::sends() { "Nothing yet" } else { "Sending is off in Settings, under Data" },
                 _ if !mine::with(|m| m.ready) => "Reading Steam's files…",
                 Of::Tab(ACHIEVEMENTS) => "No achievements on this PC yet",
                 Of::Tab(_) => "No sessions on this PC yet",
