@@ -47,6 +47,8 @@ const WAKE: Duration = Duration::from_millis(300);
 const SILENT: Duration = Duration::from_secs(100);
 const RETRY_FIRST: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(300);
+/// The uninstaller doesn't wait longer for the site
+const LEAVES_WITHIN: Duration = Duration::from_secs(8);
 const FRIENDS_EVERY: Duration = Duration::from_secs(300);
 /// Sessions in one message
 const BATCH: usize = 1000;
@@ -170,6 +172,24 @@ fn open(key: Option<&str>) -> Result<Socket, Error> {
     tcp.set_write_timeout(Some(Duration::from_secs(20)))?;
     say(&mut ws, json!({ "t": "hello", "pc": std::env::var("COMPUTERNAME").unwrap_or_default(), "app": env!("CARGO_PKG_VERSION") }))?;
     Ok(ws)
+}
+
+/// Uninstalled: the site takes this PC off your list. Without internet it stays there, until it's removed on the site
+pub fn leave() {
+    let Some(key) = keep::key() else { return };
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = bye(&key);
+        let _ = done.send(());
+    });
+    let _ = wait.recv_timeout(LEAVES_WITHIN);
+}
+fn bye(key: &str) -> Result<(), Error> {
+    let mut ws = open(Some(key))?;
+    say(&mut ws, json!({ "t": "bye" }))?;
+    let mut heard = Instant::now();
+    while listen(&mut ws, &mut heard)?.is_none_or(|m| m["t"] != "unpaired") {}
+    Ok(())
 }
 
 fn say(ws: &mut Socket, m: Value) -> Result<(), Error> {

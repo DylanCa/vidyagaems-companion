@@ -46,8 +46,11 @@ jobs:
           if (-not $p.HasExited) { throw "the old one still runs after an update" }
           $p = Get-Process vidyagaems-helper -ErrorAction SilentlyContinue
           if (-not $p) { throw "it didn't come back after an update" }
+          $kept = "$env:APPDATA\Vidyagaems Helper"
+          New-Item -ItemType Directory -Force $kept | Out-Null
+          foreach ($f in "look", "me", "no-game", "sent-games") { Set-Content "$kept\$f" "x" }
           Start-Process "$dir\uninstall.exe" "/S _?=$dir" -Wait
-          if (-not $p.HasExited -or (Test-Path "$dir\vidyagaems-helper.exe") -or (Get-ItemProperty $run)."Vidyagaems Helper") { throw "something is left" }
+          if (-not $p.HasExited -or (Test-Path "$dir\vidyagaems-helper.exe") -or (Test-Path $kept) -or (Get-ItemProperty $run)."Vidyagaems Helper") { throw "something is left" }
       - uses: actions/upload-artifact@v5
         with:
           name: installer
