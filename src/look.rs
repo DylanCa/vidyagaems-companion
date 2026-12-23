@@ -170,11 +170,15 @@ pub fn start() {
 pub fn owner(hwnd: isize) {
     OWNER.store(hwnd, Ordering::Relaxed);
 }
+/// The main window
+pub fn window() -> isize {
+    OWNER.load(Ordering::Relaxed)
+}
 /// From the site
 pub fn hear(m: &Value) {
     if take(m) {
         keep::set_look(&m.to_string());
-        tray::changed(OWNER.load(Ordering::Relaxed));
+        tray::changed(window());
     }
 }
 /// Unpaired: the site's own again

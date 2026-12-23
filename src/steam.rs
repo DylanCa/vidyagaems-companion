@@ -8,6 +8,7 @@
 //   licensecache is never read, only its size: another size means a game was added
 // Steam brings an account's achievements in a game up to date when the game starts here. So a game last played on another PC
 // has old ones in the file, and `achievements` says nothing about it (see `current`).
+use crate::lang;
 use crate::vdf::{self, Node};
 use crate::win;
 use std::collections::HashMap;
@@ -206,7 +207,7 @@ pub fn unlocked_in(root: &Path, account: u32, app: u32) -> Option<Achievements> 
     Some(unlocked(&schema, &vdf::parse_binary(&std::fs::read(stats.join(format!("UserGameStats_{account}_{app}.bin"))).ok()?)?, app))
 }
 
-/// What the achievements of a game are called: their names in Steam's API, and those people see
+/// What the achievements of a game are called: their names in Steam's API, and those people see, in their language where Steam has it
 pub fn achievement_names(root: &Path, app: u32) -> Vec<(String, String)> {
     let file = root.join("appcache").join("stats").join(format!("UserGameStatsSchema_{app}.bin"));
     let Some(tree) = std::fs::read(file).ok().and_then(|b| vdf::parse_binary(&b)) else { return vec![] };
@@ -214,7 +215,7 @@ pub fn achievement_names(root: &Path, app: u32) -> Vec<(String, String)> {
     let bits = stats.iter().filter_map(|(_, s)| s.get("bits")).flat_map(Node::entries);
     bits.filter_map(|(_, b)| {
         let said = b.at(&["display", "name"])?;
-        Some((b.get("name")?.str()?.to_string(), said.get("english").unwrap_or(said).str()?.to_string()))
+        Some((b.get("name")?.str()?.to_string(), said.get(lang::steam()).or(said.get("english")).unwrap_or(said).str()?.to_string()))
     })
     .collect()
 }
