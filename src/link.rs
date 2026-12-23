@@ -17,6 +17,7 @@
 //                                                              recap   what's next in the game that just closed
 //   bye     unpaired here                                   icon    a small picture for it
 //                                                               look    the colours of our window, as picked on the site (look.rs)
+//                                                               visit   a small picture that crosses the screen once (visit.rs)
 // The site can't change anything else here: the settings are only in our window (tray.rs).
 // While "send data" is off, or when Steam is signed in to another account than the paired one, the site is only told that Steam isn't running.
 use crate::library;
@@ -28,6 +29,7 @@ use crate::sessions::{self, Session};
 use crate::steam::{self, Achievements, Steam};
 use crate::keep::{self, Kind};
 use crate::traffic::{self, Counted};
+use crate::visit;
 use crate::{tray, win};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -338,6 +340,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             }
             Some("overlay" | "icon") if mine.is_some() => overlay::hear(&m),
             Some("look") if mine.is_some() => look::hear(&m),
+            Some("visit") if mine.is_some() => visit::hear(&m),
             Some("unpaired") => return End::Unpaired,
             Some("sessions") => (since, news) = (Some(m["since"].as_u64().unwrap_or(0)), u32::MAX),
             Some("facts") => wanted = m["appids"].as_array().into_iter().flatten().filter_map(|a| u32::try_from(a.as_u64()?).ok()).take(1000).collect(),

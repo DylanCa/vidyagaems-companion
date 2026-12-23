@@ -6,7 +6,7 @@
 use crate::lang::tr;
 use crate::draw::{self, rect};
 use crate::win::wide;
-use crate::{chime, keep, keys, look, tray, update};
+use crate::{chime, keep, keys, look, tray, update, visit};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -100,7 +100,7 @@ fn with<R>(f: impl FnOnce(&mut Now) -> R) -> R {
     let mut n: MutexGuard<Option<Now>> = NOW.lock().unwrap_or_else(|e| e.into_inner());
     f(n.get_or_insert_default())
 }
-fn changed() {
+pub fn changed() {
     unsafe { PostMessageW(OWNER.load(Ordering::Relaxed) as HWND, CHANGED, 0, 0) };
 }
 
@@ -202,11 +202,13 @@ pub fn start(owner: isize) {
         };
         class(CLASS, Some(window));
         class(BIG_CLASS, Some(big_window));
+        class(visit::CLASS, Some(visit::window));
     }
 }
 
 /// As it should be now: opened, drawn again, or gone
 pub unsafe fn update() {
+    visit::update();
     let old = WINDOW.get();
     let o = keep::overlay();
     if let Some(u) = with(|n| n.unlock.take()) {
@@ -244,7 +246,7 @@ pub unsafe fn update() {
     }
 }
 
-unsafe fn create(class: &str, title: &str, at: POINT, more: WINDOW_EX_STYLE) -> HWND {
+pub unsafe fn create(class: &str, title: &str, at: POINT, more: WINDOW_EX_STYLE) -> HWND {
     let style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | more;
     CreateWindowExW(style, wide(class).as_ptr(), wide(title).as_ptr(), WS_POPUP, at.x, at.y, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null())
 }
@@ -283,7 +285,7 @@ unsafe extern "system" fn big_window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
 }
 
 /// Where it was left, else the main screen's top right corner
-unsafe fn place() -> POINT {
+pub unsafe fn place() -> POINT {
     let o = keep::overlay();
     let dpi = GetDpiForWindow(OWNER.load(Ordering::Relaxed) as HWND).max(96) as i32;
     let (x, y) = o.at.unwrap_or_else(|| (GetSystemMetrics(SM_CXSCREEN) - WIDTH * dpi * o.size as i32 / 9600 - 24, 24));
@@ -306,7 +308,7 @@ unsafe fn redraw(hwnd: HWND, at: POINT) {
     put(hwnd, &p, at);
     SPOTS.set(spots);
 }
-unsafe fn screen(monitor: HMONITOR) -> RECT {
+pub unsafe fn screen(monitor: HMONITOR) -> RECT {
     let mut m: MONITORINFO = std::mem::zeroed();
     m.cbSize = size_of::<MONITORINFO>() as u32;
     GetMonitorInfoW(monitor, &mut m);
