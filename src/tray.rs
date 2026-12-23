@@ -506,7 +506,7 @@ unsafe fn tray(hwnd: HWND, what: NOTIFY_ICON_MESSAGE) {
 /// The window, as things are now
 unsafe fn update(hwnd: HWND) {
     let (text, code) = match now() {
-        Status::Code(Some(c)) => (tr!("To pair this PC, type this code on the site,\nin Settings › Account:"), c),
+        Status::Code(Some(c)) => (tr!("Open the site to pair this PC, or type this\ncode there, in Settings › Account:"), c),
         Status::Code(None) | Status::Connecting => (tr!("Getting a code…"), String::new()),
         _ => (tr!("Can't reach the site. Trying again soon."), String::new()),
     };
@@ -888,7 +888,12 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             }
         }
         SITE => open(&link::site()),
-        SETTINGS | MANAGE => open(&format!("{}/settings#helper", link::site())),
+        MANAGE => open(&format!("{}/settings#helper", link::site())),
+        SETTINGS => {
+            if let Status::Code(Some(c)) = now() {
+                open(&format!("{}/settings?pair={c}#helper", link::site()))
+            }
+        }
         COPY => {
             if let Status::Code(Some(c)) = now() {
                 copy(hwnd, &c)
