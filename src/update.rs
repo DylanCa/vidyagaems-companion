@@ -1,4 +1,4 @@
-// Updates: when someone starts it and once a day, only from this repository's releases (FROM). A release has a small file, update.txt, with its version, the
+// Updates: when someone starts it, once an hour and with "Check for updates", only from this repository's releases (FROM). A release has a small file, update.txt, with its version, the
 // SHA-256 of its installer and a signature over both (installer/sign.sh). An installer only runs when the signature fits the
 // public key inside this program (KEY), the file is exactly the one that was signed, and it's newer than us.
 // Someone who can change the release but doesn't have the private key can't get anything installed.
@@ -6,13 +6,15 @@
 use crate::{keep, overlay, sent, tray, win};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::Mutex;
 use std::time::Duration;
 use windows_sys::Win32::Security::Cryptography::*;
 
 const FROM: &str = "/DylanCa/vidyagaems-companion/releases";
 const KEY: Option<&str> = option_env!("UPDATE_KEY");
 const SOON: Duration = Duration::from_secs(60);
-const EVERY: Duration = Duration::from_secs(24 * 3600);
+const EVERY: Duration = Duration::from_secs(3600);
 const RETRY: Duration = Duration::from_secs(600);
 const MAX_SIZE: usize = 20_000_000;
 
@@ -23,34 +25,69 @@ struct Offline;
 /// Without internet, or when it takes too long, this version opens
 pub fn first() -> bool {
     let (done, wait) = std::sync::mpsc::channel();
-    std::thread::spawn(move || done.send(newer()));
+    std::thread::spawn(move || done.send(if keep::updates() { newer() } else { Ok(None) }));
     matches!(wait.recv_timeout(Duration::from_secs(10)), Ok(Ok(Some(file))) if install(&file, true))
 }
 
-/// Then once a day, not while a game runs. `updated`: an update just started us, so not again now, even if it failed
-pub fn run(hwnd: isize, updated: bool) {
-    if KEY.is_none() {
-        return;
-    }
-    std::thread::sleep(SOON);
-    if updated {
-        let _ = std::fs::remove_file(setup(env!("CARGO_PKG_VERSION"))); // the installer that brought us
-        std::thread::sleep(EVERY);
-    }
+/// What the button says
+static SAYS: Mutex<&str> = Mutex::new("Check for updates");
+pub fn says() -> &'static str {
+    *SAYS.lock().unwrap_or_else(|e| e.into_inner())
+}
+fn say(hwnd: isize, what: &'static str) {
+    *SAYS.lock().unwrap_or_else(|e| e.into_inner()) = what;
+    tray::changed(hwnd);
+}
+
+/// Then once an hour, not while a game runs, and at once when someone asks (`checks`).
+/// `updated`: an update just started us, so not again now, even if it failed
+pub fn run(hwnd: isize, mut updated: bool, checks: Receiver<()>) {
+    let mut wait = if updated { EVERY } else { SOON };
     loop {
-        let playing = overlay::open() || sent::with(|s| s.playing.is_some());
-        let wait = match if playing { Err(Offline) } else { newer() } {
-            Ok(Some(file)) if install(&file, tray::visible(hwnd)) => return tray::quit(hwnd),
-            Ok(_) => EVERY,
-            Err(Offline) => RETRY,
+        let asked = match checks.recv_timeout(wait) {
+            Ok(()) => true,
+            Err(RecvTimeoutError::Timeout) => false,
+            Err(RecvTimeoutError::Disconnected) => return,
         };
-        std::thread::sleep(wait);
+        while checks.try_recv().is_ok() {} // pressed twice
+        if std::mem::take(&mut updated) {
+            let _ = std::fs::remove_file(setup(env!("CARGO_PKG_VERSION"))); // the installer that brought us, done by now
+        }
+        if KEY.is_none() {
+            say(hwnd, "Built by hand: it can't update itself");
+            wait = EVERY;
+            continue;
+        }
+        if !asked && !keep::updates() {
+            wait = EVERY;
+            continue;
+        }
+        if asked {
+            say(hwnd, "Checking…");
+        }
+        let playing = !asked && (overlay::open() || sent::with(|s| s.playing.is_some()));
+        let found = if playing { Err(Offline) } else { newer() };
+        if let Ok(Some(file)) = &found {
+            say(hwnd, "Updating…");
+            if install(file, tray::visible(hwnd)) {
+                return tray::quit(hwnd);
+            }
+        }
+        let (says, next) = match &found {
+            Ok(None) => ("You have the latest version. Check again", EVERY),
+            Ok(Some(_)) => ("The update didn't start. Try again", EVERY),
+            Err(Offline) => ("Can't reach GitHub. Try again", RETRY),
+        };
+        wait = next;
+        if asked || matches!(found, Ok(Some(_))) {
+            say(hwnd, says);
+        }
     }
 }
 
 /// The installer of a newer version, checked
 fn newer() -> Result<Option<PathBuf>, Offline> {
-    let Some(key) = KEY.and_then(bytes).filter(|_| keep::updates()) else { return Ok(None) };
+    let Some(key) = KEY.and_then(bytes) else { return Ok(None) };
     let told = win::download(&format!("{FROM}/latest/download/update.txt"), 1000).ok_or(Offline)?;
     let Some(new) = signed(&key, &String::from_utf8_lossy(&told), env!("CARGO_PKG_VERSION")) else { return Ok(None) };
     let got = win::download(&format!("{FROM}/download/v{0}/Vidyagaems-Helper-{0}-Setup.exe", new.version), MAX_SIZE).ok_or(Offline)?;

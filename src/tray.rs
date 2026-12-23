@@ -5,7 +5,7 @@ use crate::link::{self, Ask, Status};
 use crate::draw::{self, rect};
 use crate::sent::{self, What};
 use crate::win::{self, wide};
-use crate::{keep, overlay};
+use crate::{keep, overlay, update};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::Sender;
@@ -43,14 +43,15 @@ const COPY: usize = 17;
 const SETTINGS: usize = 18;
 const SENDS: usize = 19;
 const UPDATES: usize = 20;
+const CHECK: usize = 23;
 const OVERLAY_CLOSE: usize = 21;
 const OVERLAY_THROUGH: usize = 22;
 const OVERLAY_SIZE: usize = 30; // and the next ones, as in keep::SIZES
 
 /// The window, before the screen's scale
 const WIDTH: i32 = 400;
-const HEIGHT_CODE: i32 = 200;
-const HEIGHT: i32 = 566;
+const HEIGHT_CODE: i32 = 240;
+const HEIGHT: i32 = 606;
 const LINES: usize = 7;
 
 /// Set by the connection's thread, read by the window's
@@ -61,10 +62,11 @@ fn now() -> Status {
 
 struct App {
     asks: Sender<Ask>,
+    checks: Sender<()>,
     fonts: [HFONT; 5], // TEXT, BOLD, SMALL, TITLE, CODE
     code: HWND,
     text: HWND,
-    buttons: [HWND; 6], // BUTTONS
+    buttons: [HWND; BUTTONS.len()], // BUTTONS
     icons: [HICON; 2],
     taskbar: u32, // said when Explorer starts again: the icon is gone then
 }
@@ -74,13 +76,15 @@ const SMALL: usize = 2;
 const TITLE_FONT: usize = 3;
 const CODE: usize = 4;
 /// Its number, what it says, does it go with the code; where
-const BUTTONS: [(usize, &str, bool, [i32; 4]); 6] = [
+const BUTTONS: [(usize, &str, bool, [i32; 4]); 8] = [
     (SETTINGS, "Open Settings", true, [60, 146, 130, 32]),
     (COPY, "Copy the code", true, [210, 146, 130, 32]),
     (SENDS, "Send data", false, [16, 432, 368, 34]),
     (STARTS, "Start with Windows", false, [16, 470, 368, 34]),
     (SETTINGS, "Manage PCs on the site", false, [16, 518, 178, 32]),
     (RAW, "See everything it can send", false, [206, 518, 178, 32]),
+    (CHECK, "", true, [60, 188, 280, 32]), // update.rs says what
+    (CHECK, "", false, [16, 558, 368, 32]),
 ];
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
 
@@ -93,7 +97,7 @@ fn paired() -> bool {
 }
 
 /// Makes the window (hidden) and the icon
-pub fn start(asks: Sender<Ask>) -> isize {
+pub fn start(asks: Sender<Ask>, checks: Sender<()>) -> isize {
     unsafe {
         let (class, title, inst) = (wide(CLASS), wide(TITLE), GetModuleHandleW(null()));
         let wc = WNDCLASSW { lpfnWndProc: Some(window), hInstance: inst, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
@@ -105,6 +109,7 @@ pub fn start(asks: Sender<Ask>) -> isize {
         const CENTER: u32 = 1; // SS_CENTER
         let app = App {
             asks,
+            checks,
             fonts: [null_mut(); 5],
             text: child("STATIC", CENTER, 0, ""),
             code: child("STATIC", CENTER, 0, ""),
@@ -177,7 +182,10 @@ pub fn show(hwnd: isize, status: Status) {
     unsafe { PostMessageW(hwnd as HWND, STATUS, 0, 0) };
 }
 
-/// From the updates' thread
+/// From the updates' thread: its button says something else
+pub fn changed(hwnd: isize) {
+    unsafe { PostMessageW(hwnd as HWND, STATUS, 0, 0) };
+}
 pub fn quit(hwnd: isize) {
     unsafe { PostMessageW(hwnd as HWND, WM_COMMAND, QUIT, 0) };
 }
@@ -234,14 +242,17 @@ unsafe fn update(hwnd: HWND) {
         _ => ("Can't reach the site. Trying again soon.", String::new()),
     };
     let paired = paired();
-    let (texts, buttons) = APP.with_borrow(|a| a.as_ref().map(|a| ([a.text, a.code], a.buttons))).unwrap_or(([null_mut(); 2], [null_mut(); 6]));
+    let (texts, buttons) = APP.with_borrow(|a| a.as_ref().map(|a| ([a.text, a.code], a.buttons))).unwrap_or(([null_mut(); 2], [null_mut(); BUTTONS.len()]));
     SetWindowTextW(texts[0], wide(text).as_ptr());
     SetWindowTextW(texts[1], wide(&code).as_ptr());
     for h in texts {
         ShowWindow(h, if paired { SW_HIDE } else { SW_SHOW });
     }
-    for (h, (.., with_code, _)) in buttons.into_iter().zip(BUTTONS) {
-        ShowWindow(h, if with_code != paired && (paired || !code.is_empty()) { SW_SHOW } else { SW_HIDE });
+    for (h, (id, _, with_code, _)) in buttons.into_iter().zip(BUTTONS) {
+        if id == CHECK {
+            SetWindowTextW(h, wide(update::says()).as_ptr());
+        }
+        ShowWindow(h, if with_code != paired && (paired || id == CHECK || !code.is_empty()) { SW_SHOW } else { SW_HIDE });
     }
     // For screen readers: a switch says what it's set to
     for (h, name, on) in [(buttons[2], "Send data", keep::sends()), (buttons[3], "Start with Windows", win::starts_with_windows())] {
@@ -333,7 +344,7 @@ unsafe fn button(d: &DRAWITEMSTRUCT) {
         draw::round(dc, rect(if on { x + w - knob - px(3) } else { x + px(3) }, y + px(3), knob, knob), knob / 2, draw::BG, track);
         return;
     }
-    let label = BUTTONS.iter().filter(|b| b.0 == id).find(|b| b.2 != paired()).map_or("", |b| b.1);
+    let label = if id == CHECK { update::says() } else { BUTTONS.iter().filter(|b| b.0 == id).find(|b| b.2 != paired()).map_or("", |b| b.1) };
     draw::round(dc, r, px(8), if focus { draw::ACCENT } else { draw::LINE }, draw::BG);
     draw::round(dc, inside, px(7), if d.itemState & ODS_SELECTED != 0 { draw::LINE } else { draw::CARD }, if focus { draw::ACCENT } else { draw::LINE });
     draw::text(dc, fonts[SMALL], draw::TEXT, inside, DT_CENTER, label);
@@ -394,6 +405,7 @@ unsafe fn menu(hwnd: HWND) {
     }
     add(tick(win::starts_with_windows()), STARTS, "Start with Windows");
     add(tick(keep::updates()), UPDATES, "Update by itself");
+    add(MF_STRING, CHECK, "Check for updates");
     if paired {
         let (o, sub) = (keep::overlay(), CreatePopupMenu()); // goes with the menu
         let into = |flags: u32, id: usize, label: &str| AppendMenuW(sub, flags, id, wide(label).as_ptr());
@@ -448,6 +460,10 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             update(hwnd);
         }
         UPDATES => keep::update(!keep::updates()),
+        CHECK => {
+            APP.with_borrow(|a| a.as_ref().map(|a| a.checks.send(())));
+            open_window(hwnd); // it says how it goes
+        }
         OVERLAY_CLOSE => overlay::close(),
         OVERLAY_THROUGH | OVERLAY_SIZE.. => {
             let mut o = keep::overlay();
