@@ -18,6 +18,12 @@ pub enum What {
     Changed(u32),
     /// What the site asked for: app, unlocked, total
     Achievements(Vec<(u32, usize, usize)>),
+    /// Play sessions: how many, and the last one: app, seconds, seconds really in the game
+    Sessions(usize, u32, u64, Option<u64>),
+    /// Steam's facts on this many games
+    Facts(usize),
+    /// What friends did: how many entries
+    Friends(usize),
 }
 
 pub struct Line {
@@ -114,6 +120,11 @@ impl Sent {
             What::Changed(a) => format!("Something new in {}", self.name(*a)),
             What::Achievements(l) if l.len() == 1 => format!("{} of {} achievements in {}", l[0].1, l[0].2, self.name(l[0].0)),
             What::Achievements(l) => format!("Achievements of {}", games(l.len())),
+            What::Sessions(1, a, secs, Some(front)) => format!("{} in {}, {} really in it", hours(secs / 60), self.name(*a), hours(front / 60)),
+            What::Sessions(1, a, secs, None) => format!("{} in {}", hours(secs / 60), self.name(*a)),
+            What::Sessions(n, ..) => format!("{} play sessions", thousands(*n as u64)),
+            What::Facts(n) => format!("Tags and reviews of {}", games(*n)),
+            What::Friends(n) => format!("{} from friends' activity", if *n == 1 { "1 entry".into() } else { format!("{} entries", thousands(*n as u64)) }),
         }
     }
 }

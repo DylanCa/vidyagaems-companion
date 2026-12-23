@@ -7,16 +7,25 @@
 //   achs    the answer to read                                  unpaired
 //   set     is "send data" on                               names   the names of games we sent the numbers of, for our window
 //   overlay is it open; "I finished the game", done, skip   overlay what the overlay shows, only text; close it (overlay.rs)
+//   sessions when each play session began and ended, seconds in front, in the background, away
+//                                                              sessions the last one it has: what ended after it, please
+//   facts   the answer to facts                                facts   Steam's facts on these games, please (library.rs)
+//   friends what friends did, only when that's on (library.rs)
+//   begin   a game starts, and you want its guide then         guide   it has one
+//                                                              recap   the lines to show when a game closed
 //   bye     unpaired here                                   icon    a small picture for it
 //                                                               look    the colours of our window, as picked on the site (look.rs)
 // The site can't change anything else here: the settings are only in our window and menu (tray.rs).
 // While "send data" is off, or when Steam is signed in to another account than the paired one, the site is only told that Steam isn't running.
-use crate::keep;
+use crate::library::{self, Friends};
 use crate::look;
 use crate::overlay;
 use crate::sent;
+use crate::sessions::{self, Session};
 use crate::steam::{Achievements, Steam};
+use crate::{keep, tray, win};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::net::TcpStream;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -34,6 +43,11 @@ const WAKE: Duration = Duration::from_millis(300);
 const SILENT: Duration = Duration::from_secs(100);
 const RETRY_FIRST: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(300);
+const FRIENDS_EVERY: Duration = Duration::from_secs(300);
+/// Sessions in one message
+const BATCH: usize = 1000;
+/// A game that closed and starts again within this: its guide was already opened. Seconds
+const AGAIN: u64 = 600;
 
 /// What the tray icon shows
 #[derive(Debug, Clone, PartialEq)]
@@ -199,6 +213,12 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
     let mut shown: Option<Status> = None;
     let mut told: Option<bool> = None; // "send data", as the site knows it
     let mut overlaid: Option<bool> = None; // is the overlay open, as the site knows it
+    let mut since: Option<u64> = None; // the end of the last session the site has
+    let mut news = 0; // sessions.rs's count when they were sent
+    let mut wanted: Vec<u32> = vec![]; // the facts the site asked for
+    let (mut friends, mut friends_at, mut friends_on) = (Friends::default(), None::<Instant>, None);
+    let mut last: Option<(u32, u64)> = None; // the game that ran, and when that was last seen
+    let mut looks = 0;
     sent::with(|s| s.stop());
     loop {
         let m = match listen(ws, &mut heard) {
@@ -215,6 +235,17 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             Some("overlay" | "icon") if mine.is_some() => overlay::hear(&m),
             Some("look") if mine.is_some() => look::hear(&m),
             Some("unpaired") => return End::Unpaired,
+            Some("sessions") => (since, news) = (Some(m["since"].as_u64().unwrap_or(0)), u32::MAX),
+            Some("facts") => wanted = m["appids"].as_array().into_iter().flatten().filter_map(|a| u32::try_from(a.as_u64()?).ok()).take(1000).collect(),
+            Some("guide") if m["appid"].as_u64().is_some() && m["appid"].as_u64() == steam.now().playing.map(u64::from) => match keep::opens() {
+                keep::Opens::Nothing => {}
+                keep::Opens::Overlay => overlay::show(),
+                keep::Opens::Browser => tray::browse(&format!("{}/companion?game={}", site(), m["appid"])),
+            },
+            Some("recap") if keep::recaps() => {
+                let lines = m["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).take(5).map(|l| l.chars().take(120).collect());
+                overlay::note(&m["title"].as_str().unwrap_or("").chars().take(80).collect::<String>(), lines.collect());
+            }
             Some("names") => sent::with(|s| {
                 for (app, name) in m["names"].as_object().into_iter().flatten().take(200) {
                     if let (Ok(app), Some(name)) = (app.parse(), name.as_str()) {
@@ -243,10 +274,12 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             return End::Unpaired;
         }
         let sends = keep::sends();
-        if mine.is_some() && told != Some(sends) {
+        let with_friends = keep::friends();
+        if mine.is_some() && (told != Some(sends) || friends_on != Some(with_friends)) {
             fresh = true; // turned on or off: everything again, or that there's nothing
-            told = Some(sends);
-            if say(ws, json!({ "t": "set", "send": sends })).is_err() {
+            (told, friends_on) = (Some(sends), Some(with_friends));
+            (friends, friends_at) = Default::default();
+            if say(ws, json!({ "t": "set", "send": sends, "friends": with_friends })).is_err() {
                 return End::Lost;
             }
         }
@@ -276,6 +309,43 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
                 out.push(games(&steam));
                 sent::with(|s| s.library(steam.library()));
             }
+            let account = steam.now().account.unwrap_or(0);
+            let count = sessions::news();
+            if let Some(from) = since.filter(|_| news != count) {
+                news = count;
+                let list = sessions::ended(account, from);
+                for some in list.chunks(BATCH) {
+                    let last = &some[some.len() - 1];
+                    since = Some(last.end);
+                    let recap = keep::recaps() && last.end + 60 > win::now() && steam.now().playing != Some(last.app);
+                    out.push(json!({ "t": "sessions", "list": some.iter().map(session).collect::<Vec<_>>(), "recap": recap }));
+                    sent::with(|s| s.add(sent::What::Sessions(some.len(), last.app, last.end - last.start, last.spent.map(|w| w.front))));
+                }
+            }
+            if !wanted.is_empty() {
+                let mut apps = std::mem::take(&mut wanted).into_iter().collect();
+                keep_ours(&mut apps, &steam);
+                let list = library::facts(steam.root(), &apps);
+                sent::with(|s| s.add(sent::What::Facts(list.len())));
+                out.push(json!({ "t": "facts", "list": list }));
+            }
+            if since.is_some() && with_friends && friends_at.is_none_or(|t| t.elapsed() > FRIENDS_EVERY) {
+                friends_at = Some(Instant::now());
+                let list = friends.news(steam.root(), account, win::now());
+                if !list.is_empty() {
+                    sent::with(|s| s.add(sent::What::Friends(list.len())));
+                    out.push(json!({ "t": "friends", "list": list }));
+                }
+            }
+            // A game starts, not one that already ran when we connected
+            if let Some(app) = steam.now().playing {
+                let began = looks > 0 && last.is_none_or(|(a, at)| a != app || at + AGAIN < win::now());
+                last = Some((app, win::now()));
+                if began && keep::opens() != keep::Opens::Nothing {
+                    out.push(json!({ "t": "begin", "appid": app }));
+                }
+            }
+            looks += 1;
             if let Some(app) = changes.achievements {
                 out.push(json!({ "t": "changed", "appid": app }));
                 sent::with(|s| {
@@ -318,6 +388,17 @@ fn games(steam: &Steam) -> Value {
     let l = steam.library();
     json!({ "t": "games", "lic": l.licences, "list": l.games.iter().map(|g| json!([g.appid, g.minutes, g.last, g.lately])).collect::<Vec<_>>() })
 }
+fn session(s: &Session) -> Value {
+    match s.spent {
+        Some(w) => json!([s.app, s.start, s.end, w.front, w.back, w.away]),
+        None => json!([s.app, s.start, s.end]),
+    }
+}
+/// Only facts on games of the list we send anyway
+fn keep_ours(apps: &mut HashSet<u32>, steam: &Steam) {
+    let ours: HashSet<u32> = steam.library().games.iter().map(|g| g.appid).collect();
+    apps.retain(|a| ours.contains(a));
+}
 fn achievements(a: &Achievements) -> Value {
     json!({ "appid": a.appid, "total": a.total, "unlocked": a.unlocked, "at": a.at })
 }
@@ -327,5 +408,12 @@ pub fn everything() -> String {
     let mut steam = Steam::default();
     steam.look();
     let read: Vec<Value> = steam.library().games.iter().filter_map(|g| steam.achievements(g.appid)).map(|a| achievements(&a)).collect();
-    format!("{}\r\n\r\n{}\r\n\r\n{}\r\n", now(&steam, steam.now().account.is_some()), games(&steam), json!({ "t": "achs", "games": read }))
+    let account = steam.now().account.unwrap_or(0);
+    let mut all = vec![now(&steam, steam.now().account.is_some()), games(&steam), json!({ "t": "achs", "games": read })];
+    all.push(json!({ "t": "sessions", "list": sessions::ended(account, 0).iter().map(session).collect::<Vec<_>>() }));
+    all.push(json!({ "t": "facts", "list": library::facts(steam.root(), &steam.library().games.iter().map(|g| g.appid).collect()) }));
+    if keep::friends() {
+        all.push(json!({ "t": "friends", "list": Friends::default().news(steam.root(), account, win::now()) }));
+    }
+    all.iter().map(|m| format!("{m}\r\n\r\n")).collect()
 }

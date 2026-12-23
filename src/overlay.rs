@@ -164,7 +164,6 @@ pub fn press(what: &'static str) {
     with(|n| n.press = n.view.as_ref().map(|_| what));
 }
 /// A title and some lines in the middle of the screen for some seconds, also while the overlay is closed
-#[allow(dead_code)] // for the recap
 pub fn note(title: &str, lines: Vec<String>) {
     with(|n| n.unlock = Some(Unlock { title: title.into(), lines, ..Default::default() }));
     changed();
