@@ -1,9 +1,11 @@
 // The overlay: the step of your guide you're at, in a small window that stays above the game. The site sends its text when you
 // press Overlay there; × here closes it. Windows draws it over the screen: the game itself is never touched, so a game in
 // exclusive fullscreen covers it. It never takes the keyboard from the game.
+// Something you unlock shows big for some seconds, in a second window. Both are only as large as what they show, also without
+// their background: a window as large as the screen would cost the game more.
 use crate::draw::{self, rect};
 use crate::win::wide;
-use crate::{keep, tray, update};
+use crate::{chime, keep, tray, update};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -19,6 +21,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 /// To our main window: what the overlay shows changed
 pub const CHANGED: u32 = WM_APP + 3;
 const CLASS: &str = "VidyagaemsOverlay";
+const BIG_CLASS: &str = "VidyagaemsUnlock";
+const BIG_WIDTH: i32 = 420;
+const BIG_FOR: u32 = 6000;
 const WIDTH: i32 = 340;
 const PAD: i32 = 12;
 const ROUND: i32 = 12;
@@ -52,6 +57,23 @@ struct View {
     more: String,
     near: String,
     last: String,
+    /// The latest unlock, for the big one
+    got: Item,
+}
+/// An unlock, shown big
+#[derive(Debug, Clone, PartialEq)]
+struct Unlock {
+    what: Item,
+    title: String,
+    count: String,
+}
+impl Unlock {
+    /// When the same game has more than before
+    fn between(old: &View, new: &View) -> Option<Unlock> {
+        let more = new.done.checked_sub(old.done).filter(|m| *m > 0 && old.name == new.name && old.total == new.total)?;
+        let title = if new.done == new.total { "That's 100%!".into() } else if more > 1 { format!("{more} achievements unlocked") } else { "Achievement unlocked".into() };
+        Some(Unlock { what: new.got.clone(), title, count: format!("{} of {}", new.done, new.total) })
+    }
 }
 #[derive(Default)]
 struct Now {
@@ -61,6 +83,7 @@ struct Now {
     offline: bool,
     icons: HashMap<String, Vec<u8>>,
     finished: Option<String>,
+    unlock: Option<Unlock>,
 }
 
 static NOW: Mutex<Option<Now>> = Mutex::new(None);
@@ -87,7 +110,8 @@ pub fn hear(m: &Value) {
             }
         }
         _ if m.get("view").is_some() => {
-            n.view = View::from(&m["view"]);
+            let old = std::mem::replace(&mut n.view, View::from(&m["view"]));
+            n.unlock = old.zip(n.view.as_ref()).and_then(|(old, new)| Unlock::between(&old, new)).or(n.unlock.take());
             n.asleep = false;
             if n.view.is_none() {
                 n.icons.clear();
@@ -121,11 +145,12 @@ impl View {
     fn from(v: &Value) -> Option<View> {
         v.as_object()?;
         let n = |k: &str| v[k].as_u64().unwrap_or(0).min(100_000) as u32;
-        let list = |k: &str| v[k].as_array().into_iter().flatten().take(8).map(|i| Item { name: text(&i["name"], 200), tip: text(&i["tip"], 600), icon: text(&i["icon"], 64) }).collect();
+        let item = |i: &Value| Item { name: text(&i["name"], 200), tip: text(&i["tip"], 600), icon: text(&i["icon"], 64) };
+        let list = |k: &str| v[k].as_array().into_iter().flatten().take(8).map(item).collect();
         let t = |k: &str| text(&v[k], 600);
         Some(View {
             name: t("name"), done: n("done"), total: n("total"), says: t("says"), step: t("step"), place: t("place"), note: t("note"), finish: t("finish"),
-            miss: list("miss"), items: list("items"), more: t("more"), near: t("near"), last: t("last"),
+            miss: list("miss"), items: list("items"), more: t("more"), near: t("near"), last: t("last"), got: item(&v["got"]),
         })
     }
 }
@@ -138,15 +163,20 @@ struct Spots {
 }
 thread_local! {
     static WINDOW: Cell<HWND> = const { Cell::new(null_mut()) };
+    static BIG: RefCell<Option<(HWND, Unlock)>> = const { RefCell::new(None) };
     static SPOTS: RefCell<Option<Spots>> = const { RefCell::new(None) };
 }
 
 pub fn start(owner: isize) {
     OWNER.store(owner, Ordering::Relaxed);
     unsafe {
-        let class = wide(CLASS);
-        let wc = WNDCLASSW { lpfnWndProc: Some(window), hInstance: GetModuleHandleW(null()), hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
-        RegisterClassW(&wc);
+        let class = |name: &str, does: WNDPROC| {
+            let name = wide(name);
+            let wc = WNDCLASSW { lpfnWndProc: does, hInstance: GetModuleHandleW(null()), hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: name.as_ptr(), ..std::mem::zeroed() };
+            RegisterClassW(&wc);
+        };
+        class(CLASS, Some(window));
+        class(BIG_CLASS, Some(big_window));
     }
 }
 
@@ -157,13 +187,14 @@ pub unsafe fn update() {
         if !old.is_null() {
             WINDOW.set(null_mut());
             DestroyWindow(old);
+            if let Some((big, _)) = BIG.take() {
+                DestroyWindow(big);
+            }
         }
         return;
     }
     if old.is_null() {
-        let style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        let (class, title, at) = (wide(CLASS), wide("Vidyagaems overlay"), place());
-        let hwnd = CreateWindowExW(style, class.as_ptr(), title.as_ptr(), WS_POPUP, at.x, at.y, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+        let hwnd = create(CLASS, "Vidyagaems overlay", place(), 0);
         if hwnd.is_null() {
             return close();
         }
@@ -171,10 +202,54 @@ pub unsafe fn update() {
         SetTimer(hwnd, 1, 2000, None); // stays above games that put themselves on top
     }
     let hwnd = WINDOW.get();
+    let o = keep::overlay();
     let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & !WS_EX_TRANSPARENT;
-    SetWindowLongW(hwnd, GWL_EXSTYLE, (style | if keep::overlay().through { WS_EX_TRANSPARENT } else { 0 }) as i32);
+    SetWindowLongW(hwnd, GWL_EXSTYLE, (style | if o.through || o.bare { WS_EX_TRANSPARENT } else { 0 }) as i32);
     show(hwnd, place());
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    if let Some(u) = with(|n| n.unlock.take()) {
+        if !o.quiet {
+            chime::play();
+        }
+        if !o.small && !u.what.name.is_empty() {
+            big(hwnd, u);
+        }
+    } else if let Some((h, u)) = BIG.with_borrow(|b| b.clone()) {
+        show_big(h, hwnd, &u); // its icon may just have come
+    }
+}
+
+unsafe fn create(class: &str, title: &str, at: POINT, more: WINDOW_EX_STYLE) -> HWND {
+    let style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | more;
+    CreateWindowExW(style, wide(class).as_ptr(), wide(title).as_ptr(), WS_POPUP, at.x, at.y, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null())
+}
+
+/// Shows an unlock for BIG_FOR, on the overlay's screen. A new one takes the place of the one there
+unsafe fn big(overlay: HWND, u: Unlock) {
+    let old = BIG.take();
+    let hwnd = old.map_or_else(|| create(BIG_CLASS, &u.title, place(), WS_EX_TRANSPARENT), |o| o.0);
+    if hwnd.is_null() {
+        return;
+    }
+    show_big(hwnd, overlay, &u);
+    BIG.set(Some((hwnd, u)));
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    SetTimer(hwnd, 1, BIG_FOR, None);
+}
+unsafe fn show_big(hwnd: HWND, overlay: HWND, u: &Unlock) {
+    let screen = screen(MonitorFromWindow(overlay, MONITOR_DEFAULTTONEAREST));
+    let (o, dpi) = (keep::overlay(), GetDpiForWindow(overlay).max(96) as i32);
+    let back = if o.bare { None } else { Some(BACK) };
+    let Some(p) = Picture::new(BIG_WIDTH, dpi * o.size as i32, 400, back, |dc, n, px| paint_big(dc, n, u, px)) else { return };
+    put(hwnd, &p, POINT { x: (screen.left + screen.right - p.w) / 2, y: screen.bottom - (screen.bottom - screen.top) / 7 - p.h });
+}
+unsafe extern "system" fn big_window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_TIMER {
+        BIG.set(None);
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    DefWindowProcW(hwnd, msg, w, l)
 }
 
 /// Where it was left, else the main screen's top right corner
@@ -186,27 +261,39 @@ unsafe fn place() -> POINT {
 }
 
 unsafe fn show(hwnd: HWND, at: POINT) {
-    let mut m: MONITORINFO = std::mem::zeroed();
-    m.cbSize = size_of::<MONITORINFO>() as u32;
-    GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mut m);
-    let screen = m.rcMonitor;
-    let scale = GetDpiForWindow(hwnd).max(96) as i32 * keep::overlay().size as i32;
-    let Some(p) = Picture::new(scale, screen.bottom - screen.top) else { return };
+    let screen = screen(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST));
+    let o = keep::overlay();
+    let scale = GetDpiForWindow(hwnd).max(96) as i32 * o.size as i32;
+    let back = if o.bare { None } else { Some(BACK) };
+    let mut spots = None;
+    let Some(p) = Picture::new(WIDTH, scale, screen.bottom - screen.top, back, |dc, n, px| {
+        let (h, s) = paint(dc, n, o.bare, px);
+        spots = Some(s);
+        h
+    }) else { return };
     // Never off the screen, also when a longer step makes it higher
     let at = POINT { x: at.x.min(screen.right - p.w).max(screen.left), y: at.y.min(screen.bottom - p.h).max(screen.top) };
+    put(hwnd, &p, at);
+    SPOTS.set(spots);
+}
+unsafe fn screen(monitor: HMONITOR) -> RECT {
+    let mut m: MONITORINFO = std::mem::zeroed();
+    m.cbSize = size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(monitor, &mut m);
+    m.rcMonitor
+}
+unsafe fn put(hwnd: HWND, p: &Picture, at: POINT) {
     let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
     UpdateLayeredWindow(hwnd, null_mut(), &at, &SIZE { cx: p.w, cy: p.h }, p.dc, &POINT { x: 0, y: 0 }, 0, &blend, ULW_ALPHA);
-    SPOTS.set(Some(p.spots));
 }
 
-/// The overlay drawn in memory. Its height is what the step needs
+/// A window drawn in memory, as high as what's in it
 struct Picture {
     dc: HDC,
     bmp: HBITMAP,
     old: HGDIOBJ,
     w: i32,
     h: i32,
-    spots: Spots,
     #[cfg(test)]
     px: Vec<[u8; 4]>,
 }
@@ -220,10 +307,11 @@ impl Drop for Picture {
     }
 }
 impl Picture {
-    /// `scale`: the screen's dots per inch × our size in percent
-    unsafe fn new(scale: i32, most: i32) -> Option<Picture> {
+    /// `scale`: the screen's dots per inch × our size in percent. `back`: how solid the background is, None for no background.
+    /// `paint` says how high it is
+    unsafe fn new(width: i32, scale: i32, most: i32, back: Option<u8>, paint: impl FnOnce(HDC, &Now, &dyn Fn(i32) -> i32) -> i32) -> Option<Picture> {
         let px = |n: i32| n * scale / 9600;
-        let w = px(WIDTH);
+        let w = px(width);
         let mut head: BITMAPINFO = std::mem::zeroed();
         head.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -most, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
         let mut bits = null_mut();
@@ -234,30 +322,58 @@ impl Picture {
             return None;
         }
         let old = SelectObject(dc, bmp);
-        let back = CreateSolidBrush(draw::BG);
-        FillRect(dc, &rect(0, 0, w, most), back);
-        DeleteObject(back);
-        let (h, spots) = with(|n| paint(dc, n, px));
-        let h = h.min(most);
+        let brush = CreateSolidBrush(draw::BG);
+        FillRect(dc, &rect(0, 0, w, most), brush);
+        DeleteObject(brush);
+        let h = with(|n| paint(dc, n, &px)).min(most);
         GdiFlush();
         let all = std::slice::from_raw_parts_mut(bits as *mut [u8; 4], (w * h) as usize);
-        see_through(all, w, h, px(ROUND));
+        match back {
+            Some(back) => see_through(all, w, h, px(ROUND), back),
+            None => shadowed(all, w, h, px(2).max(1)),
+        }
         Some(Picture {
-            dc, bmp, old, w, h, spots,
+            dc, bmp, old, w, h,
             #[cfg(test)]
             px: all.to_vec(),
         })
     }
 }
 
-/// The background lets the game show through, what's drawn on it doesn't, and the corners are round
-fn see_through(all: &mut [[u8; 4]], w: i32, h: i32, round: i32) {
+/// How much a dot differs from the background
+fn drawn(p: &[u8; 4]) -> u8 {
     let back = [(draw::BG >> 16) as u8, (draw::BG >> 8) as u8, draw::BG as u8];
+    (0..3).map(|c| p[c].abs_diff(back[c])).max().unwrap_or(0)
+}
+/// Nothing but what's drawn, with a dark shadow around it so it reads on any game
+fn shadowed(all: &mut [[u8; 4]], w: i32, h: i32, reach: i32) {
+    let solid: Vec<i32> = all.iter().map(|p| (drawn(p) as i32 * 2).min(255)).collect();
+    let mut shade = solid.clone();
+    for step in [1, w] {
+        let from = shade.clone();
+        for y in 0..h {
+            for x in 0..w {
+                let (at, end) = if step == 1 { (x, w) } else { (y, h) };
+                let near = (-reach).max(-at)..=reach.min(end - 1 - at);
+                let sum: i32 = near.map(|d| from[(y * w + x + d * step) as usize]).sum();
+                shade[(y * w + x) as usize] = (sum * 2 / (2 * reach + 1)).min(255);
+            }
+        }
+    }
+    for ((p, solid), shade) in all.iter_mut().zip(solid).zip(shade) {
+        let a = solid.max(shade * 17 / 20);
+        for c in &mut p[..3] {
+            *c = (*c as i32 * a / 255) as u8;
+        }
+        p[3] = a as u8;
+    }
+}
+/// The background lets the game show through, what's drawn on it doesn't, and the corners are round
+fn see_through(all: &mut [[u8; 4]], w: i32, h: i32, round: i32, back: u8) {
     let r = round as f32;
     for (i, p) in all.iter_mut().enumerate() {
         let (x, y) = (i as i32 % w, i as i32 / w);
-        let far = (0..3).map(|c| p[c].abs_diff(back[c])).max().unwrap_or(0);
-        let mut a = BACK.saturating_add(far) as f32;
+        let mut a = back.saturating_add(drawn(p)) as f32;
         let (dx, dy) = (x.min(w - 1 - x) as f32 + 0.5, y.min(h - 1 - y) as f32 + 0.5);
         if dx < r && dy < r {
             a *= (r - (r - dx).hypot(r - dy) + 0.5).clamp(0.0, 1.0);
@@ -269,8 +385,30 @@ fn see_through(all: &mut [[u8; 4]], w: i32, h: i32, round: i32) {
     }
 }
 
-unsafe fn paint(dc: HDC, n: &Now, px: impl Fn(i32) -> i32) -> (i32, Spots) {
+unsafe fn picture(dc: HDC, n: &Now, icon: &str, r: RECT, round: i32) {
+    match n.icons.get(icon) {
+        Some(p) => draw::icon_rgb(dc, r, p, ICON),
+        None => draw::round(dc, r, round, draw::LINE, draw::BG),
+    }
+}
+
+unsafe fn paint_big(dc: HDC, n: &Now, u: &Unlock, px: &dyn Fn(i32) -> i32) -> i32 {
+    let font = |size: i32, weight: i32| CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, ANTIALIASED_QUALITY as u32, 0, wide("Segoe UI").as_ptr());
+    let (small, large) = (font(13, 600), font(20, 600));
+    let side = px(56);
+    picture(dc, n, &u.what.icon, rect(px(14), px(14), side, side), px(8));
+    let (left, right) = (px(84), px(BIG_WIDTH - 14));
+    draw::text(dc, small, draw::TEXT, RECT { left: right - px(90), top: px(14), right, bottom: px(32) }, DT_RIGHT, &u.count);
+    draw::text(dc, small, draw::ACCENT, RECT { left, top: px(14), right: right - px(94), bottom: px(32) }, DT_LEFT, &u.title);
+    let high = draw::lines(dc, large, draw::TEXT, RECT { left, top: px(34), right, bottom: px(34) }, 2, &u.what.name);
+    DeleteObject(small);
+    DeleteObject(large);
+    (px(34) + high).max(px(14) + side) + px(14)
+}
+
+unsafe fn paint(dc: HDC, n: &Now, bare: bool, px: &dyn Fn(i32) -> i32) -> (i32, Spots) {
     let empty = View::default();
+    let muted = if bare { draw::TEXT } else { draw::MUTED }; // grey is lost on a game
     let v = n.view.as_ref().unwrap_or(&empty);
     let font = |size: i32, weight: i32| CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, ANTIALIASED_QUALITY as u32, 0, wide("Segoe UI").as_ptr());
     let fonts = [font(13, 400), font(13, 600), font(12, 400)];
@@ -285,9 +423,11 @@ unsafe fn paint(dc: HDC, n: &Now, px: impl Fn(i32) -> i32) -> (i32, Spots) {
     };
 
     let close = rect(right - px(14), y, px(18), px(18));
-    draw::text(dc, bold, draw::MUTED, close, DT_CENTER, "×");
+    if !bare {
+        draw::text(dc, bold, muted, close, DT_CENTER, "×");
+    }
     let count = if v.total > 0 { format!("{} of {}", v.done, v.total) } else { String::new() };
-    draw::text(dc, small, draw::MUTED, RECT { left: right - px(100), top: y, right: right - px(22), bottom: y + px(18) }, DT_RIGHT, &count);
+    draw::text(dc, small, muted, RECT { left: right - px(100), top: y, right: right - px(22), bottom: y + px(18) }, DT_RIGHT, &count);
     draw::text(dc, bold, draw::TEXT, RECT { left, top: y, right: right - px(if v.total > 0 { 92 } else { 22 }), bottom: y + px(18) }, DT_LEFT, &v.name);
     y += px(24);
     if v.total > 0 {
@@ -295,24 +435,27 @@ unsafe fn paint(dc: HDC, n: &Now, px: impl Fn(i32) -> i32) -> (i32, Spots) {
         draw::round(dc, rect(left, y, ((right - left) as i64 * v.done.min(v.total) as i64 / v.total as i64) as i32, px(5)), px(2), draw::GREEN, draw::BG);
         y += px(12);
     }
-    say(&mut y, left, normal, draw::MUTED, 6, 6, &v.says);
+    say(&mut y, left, normal, muted, 6, 6, &v.says);
     say(&mut y, left, bold, draw::TEXT, 3, 1, &v.step);
-    say(&mut y, left, small, draw::MUTED, 1, 6, &v.place);
-    say(&mut y, left, normal, draw::MUTED, 5, 6, &v.note);
+    say(&mut y, left, small, muted, 1, 6, &v.place);
+    say(&mut y, left, normal, muted, 5, 6, &v.note);
     let mut finish = None;
-    if !v.finish.is_empty() {
+    if !v.finish.is_empty() && !bare {
         let b = rect(left, y, px(150), px(28));
         draw::round(dc, b, px(8), draw::ACCENT, draw::BG);
         draw::text(dc, bold, draw::BG, b, DT_CENTER, "I finished the game");
         finish = Some(b);
         y += px(36);
     }
+    if bare && !v.finish.is_empty() {
+        say(&mut y, left, normal, draw::ACCENT, 2, 6, "Finished the game? Say so in the Companion"); // no clicks here
+    }
     if !v.miss.is_empty() {
         let top = y;
         say(&mut y, left + px(10), bold, draw::YELLOW, 1, 1, "Don't miss");
         for m in &v.miss {
             say(&mut y, left + px(10), normal, draw::TEXT, 2, 0, &m.name);
-            say(&mut y, left + px(10), small, draw::MUTED, 3, 3, &m.tip);
+            say(&mut y, left + px(10), small, muted, 3, 3, &m.tip);
         }
         draw::round(dc, rect(left, top, px(3), y - top), px(1), draw::YELLOW, draw::BG);
         y += px(8);
@@ -320,16 +463,13 @@ unsafe fn paint(dc: HDC, n: &Now, px: impl Fn(i32) -> i32) -> (i32, Spots) {
     for i in &v.items {
         let top = y;
         let side = px(30);
-        match n.icons.get(&i.icon) {
-            Some(p) => draw::icon_rgb(dc, rect(left, top + px(1), side, side), p, ICON),
-            None => draw::round(dc, rect(left, top + px(1), side, side), px(6), draw::LINE, draw::BG),
-        }
+        picture(dc, n, &i.icon, rect(left, top + px(1), side, side), px(6));
         say(&mut y, left + px(39), bold, draw::TEXT, 2, 0, &i.name);
-        say(&mut y, left + px(39), small, draw::MUTED, 4, 0, &i.tip);
+        say(&mut y, left + px(39), small, muted, 4, 0, &i.tip);
         y = y.max(top + side) + px(7);
     }
-    say(&mut y, left, small, draw::MUTED, 1, 5, &v.more);
-    say(&mut y, left, small, draw::MUTED, 3, 5, &v.near);
+    say(&mut y, left, small, muted, 1, 5, &v.more);
+    say(&mut y, left, small, muted, 3, 5, &v.near);
     let foot = match n {
         Now { offline: true, .. } => "Not connected. Trying again soon",
         Now { asleep: true, .. } => "Open the Companion on the site to keep this up to date",
@@ -414,20 +554,44 @@ mod tests {
         hear(&json!({ "t": "icon", "id": "i", "px": icon }));
         hear(&json!({ "t": "icon", "id": "short", "px": "20c060" }));
         assert!(!open());
-        let draw = |v: Value| {
+        let draw = |v: Value, back: Option<u8>| {
             hear(&json!({ "t": "overlay", "view": v }));
-            unsafe { Picture::new(9600, 1000) }.unwrap()
+            let mut spots = None;
+            let p = unsafe {
+                Picture::new(WIDTH, 9600, 1000, back, |dc, n, px| {
+                    let (h, s) = paint(dc, n, back.is_none(), px);
+                    spots = Some(s);
+                    h
+                })
+            };
+            (p.unwrap(), spots.unwrap())
         };
-        let small = draw(json!({ "name": "Portal 2", "says": "No guide yet" }));
-        let full = draw(json!({ "name": "Portal 2", "done": 1, "total": 2, "step": "Finish the story", "finish": "k", "miss": [{ "name": "Smash TV" }], "items": [{ "name": "Wake Up Call", "tip": "Survive", "icon": "i" }] }));
+        let step = json!({ "name": "Portal 2", "done": 1, "total": 2, "step": "Finish the story", "finish": "k", "miss": [{ "name": "Smash TV" }], "items": [{ "name": "Wake Up Call", "tip": "Survive", "icon": "i" }] });
+        let (small, none) = draw(json!({ "name": "Portal 2", "says": "No guide yet" }), Some(BACK));
+        let (full, both) = draw(step.clone(), Some(BACK));
         assert!(open() && small.h < full.h && full.h < 1000);
-        assert!(small.spots.finish.is_none() && full.spots.finish.is_some());
+        assert!(none.finish.is_none() && both.finish.is_some());
         let has = |p: &Picture, c: [u8; 4]| p.px.contains(&c);
         assert!(has(&full, [0x60, 0xc0, 0x20, 255]) && !has(&small, [0x60, 0xc0, 0x20, 255]), "the icon");
         assert_eq!((full.px[0][3], full.px[(full.w * 20 + 4) as usize][3]), (0, BACK), "round corner, see-through back");
+        let (bare, nothing) = draw(step, None);
+        assert!(nothing.finish.is_none() && has(&bare, [0x60, 0xc0, 0x20, 255]));
+        assert_eq!(bare.px[(bare.w * 20 + 4) as usize][3], 0, "no background");
         hear(&json!({ "t": "overlay", "asleep": true }));
         assert!(open());
         hear(&json!({ "t": "overlay", "view": null }));
         assert!(!open());
+    }
+
+    #[test]
+    fn knows_an_unlock() {
+        let view = |name: &str, done| View { name: name.into(), done, total: 3, got: Item { name: "Smash TV".into(), ..Default::default() }, ..Default::default() };
+        let says = |a: &View, b: &View| Unlock::between(a, b).map(|u| (u.title, u.what.name, u.count));
+        let said = |title: &str, count: &str| Some((title.to_string(), "Smash TV".to_string(), count.to_string()));
+        assert_eq!(says(&view("Portal 2", 0), &view("Portal 2", 1)), said("Achievement unlocked", "1 of 3"));
+        assert_eq!(says(&view("Portal 2", 0), &view("Portal 2", 2)), said("2 achievements unlocked", "2 of 3"));
+        assert_eq!(says(&view("Portal 2", 2), &view("Portal 2", 3)), said("That's 100%!", "3 of 3"));
+        assert_eq!(says(&view("Portal 2", 1), &view("Portal 2", 1)), None);
+        assert_eq!(says(&view("Portal", 1), &view("Portal 2", 2)), None, "another game");
     }
 }

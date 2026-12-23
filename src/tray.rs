@@ -46,6 +46,9 @@ const UPDATES: usize = 20;
 const CHECK: usize = 23;
 const OVERLAY_CLOSE: usize = 21;
 const OVERLAY_THROUGH: usize = 22;
+const OVERLAY_BARE: usize = 24;
+const OVERLAY_SOUND: usize = 25;
+const OVERLAY_BIG: usize = 26;
 const OVERLAY_SIZE: usize = 30; // and the next ones, as in keep::SIZES
 
 /// The window, before the screen's scale
@@ -410,7 +413,11 @@ unsafe fn menu(hwnd: HWND) {
         let (o, sub) = (keep::overlay(), CreatePopupMenu()); // goes with the menu
         let into = |flags: u32, id: usize, label: &str| AppendMenuW(sub, flags, id, wide(label).as_ptr());
         into(if overlay::open() { MF_STRING } else { MF_GRAYED }, OVERLAY_CLOSE, "Close");
-        into(tick(o.through), OVERLAY_THROUGH, "Let clicks through to the game");
+        into(tick(o.bare), OVERLAY_BARE, "Straight on the game, no window");
+        into(if o.bare { MF_CHECKED | MF_GRAYED } else { tick(o.through) }, OVERLAY_THROUGH, "Let clicks through to the game");
+        into(MF_SEPARATOR, 0, "");
+        into(tick(!o.quiet), OVERLAY_SOUND, "Sound when you unlock something");
+        into(tick(!o.small), OVERLAY_BIG, "Show unlocks big");
         into(MF_SEPARATOR, 0, "");
         for (i, (size, name)) in keep::SIZES.iter().enumerate() {
             into(tick(o.size == *size), OVERLAY_SIZE + i, name);
@@ -465,11 +472,14 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             open_window(hwnd); // it says how it goes
         }
         OVERLAY_CLOSE => overlay::close(),
-        OVERLAY_THROUGH | OVERLAY_SIZE.. => {
+        OVERLAY_THROUGH | OVERLAY_BARE | OVERLAY_SOUND | OVERLAY_BIG | OVERLAY_SIZE.. => {
             let mut o = keep::overlay();
-            match keep::SIZES.get(id.wrapping_sub(OVERLAY_SIZE)) {
-                Some((size, _)) => o.size = *size,
-                None => o.through = !o.through,
+            match id {
+                OVERLAY_THROUGH => o.through = !o.through,
+                OVERLAY_BARE => o.bare = !o.bare,
+                OVERLAY_SOUND => o.quiet = !o.quiet,
+                OVERLAY_BIG => o.small = !o.small,
+                _ => o.size = keep::SIZES.get(id - OVERLAY_SIZE).map_or(o.size, |s| s.0),
             }
             keep::set_overlay(o);
             overlay::update();
