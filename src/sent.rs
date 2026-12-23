@@ -1,12 +1,15 @@
 // What was sent lately, for the window (tray.rs): kept in memory only, gone when the helper stops.
-use crate::steam::{Achievements, Library};
+use crate::sessions::Session;
+use crate::steam::{Achievements, Game, Library};
+use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// "Sending data" stays this long after the last thing sent, else nobody would see it
 const JUST_NOW: Duration = Duration::from_secs(10);
-const KEPT: usize = 50;
+/// As many as the window shows
+pub const KEPT: usize = 5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum What {
@@ -26,8 +29,25 @@ pub enum What {
     Friends(usize),
 }
 
+/// What a line held, for its details (details.rs)
+#[derive(Debug, Clone, Default)]
+pub enum Held {
+    /// Only what the line says
+    #[default]
+    Nothing,
+    /// And the size of the licence file
+    Games(Vec<Game>, u64),
+    Achievements(Vec<Achievements>),
+    Sessions(Vec<Session>),
+    /// As library.rs makes them
+    Facts(Vec<Value>),
+    Friends(Vec<Value>),
+}
+
+#[derive(Clone)]
 pub struct Line {
     pub what: What,
+    pub held: Held,
     /// As the clock beside the icon writes it
     pub at: String,
     /// The same thing several times in a row is one line
@@ -39,6 +59,11 @@ pub struct Sent {
     pub lines: VecDeque<Line>,
     /// Told by the site: the files read here only have numbers
     names: HashMap<u32, String>,
+    /// Found in Steam's files for the details: the names of achievements, and of friends by SteamID
+    pub achievements: HashMap<(u32, String), String>,
+    pub friends: HashMap<String, String>,
+    /// The account it's about, as a SteamID
+    pub me: Option<String>,
     pub playing: Option<u32>,
     /// Unlocked and total in the running game
     pub progress: Option<(usize, usize)>,
@@ -55,15 +80,16 @@ pub fn with<R>(f: impl FnOnce(&mut Sent) -> R) -> R {
 }
 
 impl Sent {
-    pub fn add(&mut self, what: What) {
+    pub fn add(&mut self, what: What, held: Held) {
         self.last = Some(Instant::now());
         let at = crate::win::clock();
         if let Some(l) = self.lines.front_mut().filter(|l| l.what == what) {
             l.at = at;
             l.times += 1;
+            l.held = held;
             return;
         }
-        self.lines.push_front(Line { what, at, times: 1 });
+        self.lines.push_front(Line { what, held, at, times: 1 });
         self.lines.truncate(KEPT);
     }
     /// A game runs, or something was sent just now
@@ -72,7 +98,8 @@ impl Sent {
     }
     /// Nothing of this account is sent any more
     pub fn stop(&mut self) {
-        *self = Sent { lines: std::mem::take(&mut self.lines), names: std::mem::take(&mut self.names), ..Default::default() };
+        let was = std::mem::take(self);
+        *self = Sent { lines: was.lines, names: was.names, achievements: was.achievements, friends: was.friends, ..Default::default() };
     }
 
     pub fn plays(&mut self, app: Option<u32>, progress: Option<(usize, usize)>) {
@@ -82,7 +109,7 @@ impl Sent {
         }
         let was = std::mem::replace(&mut self.playing, app);
         if let Some(what) = app.map(What::Playing).or(was.map(What::Stopped)) {
-            self.add(what);
+            self.add(what, Held::Nothing);
         }
     }
     pub fn library(&mut self, l: &Library) {
@@ -91,7 +118,7 @@ impl Sent {
         let changed = l.games.iter().filter(|g| !first && self.minutes.get(&g.appid) != Some(&g.minutes)).map(|g| (g.appid, g.minutes)).collect();
         self.minutes = now;
         self.totals = Some((l.games.len(), l.games.iter().map(|g| g.minutes).sum(), l.games.iter().map(|g| g.lately).sum()));
-        self.add(What::Playtime(l.games.len(), changed));
+        self.add(What::Playtime(l.games.len(), changed), Held::Games(l.games.clone(), l.licences));
     }
     pub fn answered(&mut self, games: &[Achievements]) {
         if games.is_empty() {
@@ -101,14 +128,20 @@ impl Sent {
         if let Some(g) = list.iter().find(|g| Some(g.0) == self.playing) {
             self.progress = Some((g.1, g.2));
         }
-        self.add(What::Achievements(list));
+        self.add(What::Achievements(list), Held::Achievements(games.to_vec()));
     }
 
     pub fn named(&mut self, app: u32, name: &str) {
         self.names.insert(app, name.chars().filter(|c| !c.is_control()).take(120).collect());
     }
+    pub fn knows(&self, app: u32) -> bool {
+        self.names.contains_key(&app)
+    }
     pub fn name(&self, app: u32) -> String {
         self.names.get(&app).cloned().unwrap_or_else(|| format!("App {app}"))
+    }
+    pub fn achievement(&self, app: u32, name: &str) -> String {
+        self.achievements.get(&(app, name.to_string())).cloned().unwrap_or_else(|| name.into())
     }
     /// A line for people
     pub fn say(&self, what: &What) -> String {
@@ -129,7 +162,7 @@ impl Sent {
     }
 }
 
-fn games(n: usize) -> String {
+pub fn games(n: usize) -> String {
     format!("{} game{}", thousands(n as u64), if n == 1 { "" } else { "s" })
 }
 pub fn hours(minutes: u64) -> String {

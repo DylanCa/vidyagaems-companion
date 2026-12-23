@@ -20,7 +20,7 @@
 use crate::library::{self, Friends};
 use crate::look;
 use crate::overlay;
-use crate::sent;
+use crate::sent::{self, Held};
 use crate::sessions::{self, Session};
 use crate::steam::{Achievements, Steam};
 use crate::{keep, tray, win};
@@ -307,7 +307,14 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
         if changes.now || fresh {
             out.push(now(&steam, ours));
             let playing = steam.now().playing;
-            sent::with(|s| if ours { s.plays(playing, progress(&steam, playing)) } else { s.stop() });
+            sent::with(|s| {
+                if ours {
+                    s.me = steam.now().steamid();
+                    s.plays(playing, progress(&steam, playing));
+                } else {
+                    s.stop();
+                }
+            });
         }
         if ours {
             if changes.library || fresh {
@@ -324,21 +331,21 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
                     since = Some(last.end);
                     let recap = keep::recaps() && last.end + 60 > win::now() && steam.now().playing != Some(last.app);
                     out.push(json!({ "t": "sessions", "list": some.iter().map(session).collect::<Vec<_>>(), "recap": recap }));
-                    sent::with(|s| s.add(sent::What::Sessions(some.len(), last.app, last.end - last.start, last.spent.map(|w| w.front))));
+                    sent::with(|s| s.add(sent::What::Sessions(some.len(), last.app, last.end - last.start, last.spent.map(|w| w.front)), Held::Sessions(some.to_vec())));
                 }
             }
             if !wanted.is_empty() {
                 let mut apps = std::mem::take(&mut wanted).into_iter().collect();
                 keep_ours(&mut apps, &steam);
                 let list = library::facts(steam.root(), &apps);
-                sent::with(|s| s.add(sent::What::Facts(list.len())));
+                sent::with(|s| s.add(sent::What::Facts(list.len()), Held::Facts(list.clone())));
                 out.push(json!({ "t": "facts", "list": list }));
             }
             if since.is_some() && with_friends && friends_at.is_none_or(|t| t.elapsed() > FRIENDS_EVERY) {
                 friends_at = Some(Instant::now());
                 let list = friends.news(steam.root(), account, win::now());
                 if !list.is_empty() {
-                    sent::with(|s| s.add(sent::What::Friends(list.len())));
+                    sent::with(|s| s.add(sent::What::Friends(list.len()), Held::Friends(list.clone())));
                     out.push(json!({ "t": "friends", "list": list }));
                 }
             }
@@ -360,7 +367,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             if let Some(app) = changes.achievements {
                 out.push(json!({ "t": "changed", "appid": app }));
                 sent::with(|s| {
-                    s.add(sent::What::Changed(app));
+                    s.add(sent::What::Changed(app), Held::Nothing);
                     if s.playing == Some(app) {
                         s.progress = progress(&steam, Some(app));
                     }
@@ -412,19 +419,4 @@ fn keep_ours(apps: &mut HashSet<u32>, steam: &Steam) {
 }
 fn achievements(a: &Achievements) -> Value {
     json!({ "appid": a.appid, "total": a.total, "unlocked": a.unlocked, "at": a.at })
-}
-
-/// "See what it sends": everything the site can get from this PC, as it would be sent
-pub fn everything() -> String {
-    let mut steam = Steam::default();
-    steam.look();
-    let read: Vec<Value> = steam.library().games.iter().filter_map(|g| steam.achievements(g.appid)).map(|a| achievements(&a)).collect();
-    let account = steam.now().account.unwrap_or(0);
-    let mut all = vec![now(&steam, steam.now().account.is_some()), games(&steam), json!({ "t": "achs", "games": read })];
-    all.push(json!({ "t": "sessions", "list": sessions::ended(account, 0).iter().map(session).collect::<Vec<_>>() }));
-    all.push(json!({ "t": "facts", "list": library::facts(steam.root(), &steam.library().games.iter().map(|g| g.appid).collect()) }));
-    if keep::friends() {
-        all.push(json!({ "t": "friends", "list": Friends::default().news(steam.root(), account, win::now()) }));
-    }
-    all.iter().map(|m| format!("{m}\r\n\r\n")).collect()
 }

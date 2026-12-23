@@ -186,6 +186,26 @@ impl Steam {
     }
 }
 
+/// What the achievements of a game are called: their names in Steam's API, and those people see
+pub fn achievement_names(root: &Path, app: u32) -> Vec<(String, String)> {
+    let file = root.join("appcache").join("stats").join(format!("UserGameStatsSchema_{app}.bin"));
+    let Some(tree) = std::fs::read(file).ok().and_then(|b| vdf::parse_binary(&b)) else { return vec![] };
+    let stats = tree.entries().first().and_then(|(_, game)| game.get("stats")).map(Node::entries).unwrap_or(&[]);
+    let bits = stats.iter().filter_map(|(_, s)| s.get("bits")).flat_map(Node::entries);
+    bits.filter_map(|(_, b)| {
+        let said = b.at(&["display", "name"])?;
+        Some((b.get("name")?.str()?.to_string(), said.get("english").unwrap_or(said).str()?.to_string()))
+    })
+    .collect()
+}
+/// What this account's friends are called, by SteamID
+pub fn friend_names(root: &Path, account: u32) -> Vec<(String, String)> {
+    let Ok(b) = std::fs::read(root.join("userdata").join(account.to_string()).join("config").join("localconfig.vdf")) else { return vec![] };
+    let tree = vdf::parse_text(&String::from_utf8_lossy(&b));
+    let friends = tree.at(&["UserLocalConfigStore", "friends"]).map(Node::entries).unwrap_or(&[]);
+    friends.iter().filter_map(|(id, f)| Some(((STEAMID64_BASE + id.parse::<u32>().ok()? as u64).to_string(), f.get("name")?.str()?.to_string()))).collect()
+}
+
 /// One achievement: which number, which bit of it, its name in Steam's API
 type Schema = Vec<(String, u32, String)>;
 
