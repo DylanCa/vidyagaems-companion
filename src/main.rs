@@ -5,6 +5,7 @@
 //   --updated  an update just started it
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod chime;
 mod draw;
 mod keep;
 mod link;
