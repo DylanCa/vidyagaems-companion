@@ -1,4 +1,5 @@
 // The log: what was sent lately and whether the site was there, for the window (tray.rs): kept in memory only, gone when the helper stops.
+use crate::keep;
 use crate::lang::{self, thousands, tr};
 use crate::sessions::Session;
 use crate::news::Part;
@@ -119,6 +120,7 @@ impl Sent {
     }
     /// Nothing of this account is sent any more
     pub fn stop(&mut self) {
+        keep::set_game(None);
         let was = std::mem::take(self);
         *self = Sent { count: was.count + 1, next: was.next, online: was.online, lines: was.lines, names: was.names, achievements: was.achievements, friends: was.friends, ..Default::default() };
     }
@@ -127,6 +129,7 @@ impl Sent {
         if app == self.playing {
             return;
         }
+        keep::set_game(app);
         let was = std::mem::replace(&mut self.playing, app);
         if let Some(what) = app.map(What::Playing).or(was.map(What::Stopped)) {
             self.add(what, Held::Nothing);
