@@ -4,6 +4,7 @@
 //   playtime   userdata\<account>\config\localconfig.vdf: minutes and last played, for each game
 //   unlocks    appcache\stats\UserGameStatsSchema_<app>.bin: which bit of which number is which achievement
 //              appcache\stats\UserGameStats_<account>_<app>.bin: those numbers, and when each bit was set
+//   sessions, a game's facts and friends' activity: sessions.rs and library.rs
 //   licensecache is never read, only its size: another size means a game was added
 // Steam brings an account's achievements in a game up to date when the game starts here. So a game last played on another PC
 // has old ones in the file, and `achievements` says nothing about it (see `current`).
@@ -90,6 +91,9 @@ pub struct Changes {
 impl Steam {
     pub fn now(&self) -> &Now {
         &self.now
+    }
+    pub fn root(&self) -> &Path {
+        &self.root
     }
     pub fn library(&self) -> &Library {
         &self.library
