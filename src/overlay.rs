@@ -6,7 +6,7 @@
 use crate::lang::tr;
 use crate::draw::{self, rect};
 use crate::win::wide;
-use crate::{chime, keep, keys, tray, update};
+use crate::{chime, keep, keys, look, tray, update};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -264,8 +264,13 @@ unsafe fn big(u: Unlock) {
 unsafe fn show_big(hwnd: HWND, u: &Unlock) {
     let screen = screen(MonitorFromPoint(place(), MONITOR_DEFAULTTONEAREST));
     let (o, dpi) = (keep::overlay(), GetDpiForWindow(hwnd).max(96) as i32);
-    let back = if o.bare { None } else { Some(BACK) };
-    let Some(p) = Picture::new(BIG_WIDTH, dpi * o.size as i32, 400, back, |dc, n, px| paint_big(dc, n, u, px)) else { return };
+    let popup = look::now().popup;
+    let back = match &popup {
+        Some(p) => Back::Popup(p),
+        None if o.bare => Back::Bare,
+        None => Back::Dark,
+    };
+    let Some(p) = Picture::new(BIG_WIDTH, dpi * o.size as i32, 400, back, |dc, n, px| paint_big(dc, n, u, popup.as_ref(), px)) else { return };
     put(hwnd, &p, POINT { x: (screen.left + screen.right - p.w) / 2, y: screen.bottom - (screen.bottom - screen.top) / 7 - p.h });
 }
 unsafe extern "system" fn big_window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -289,7 +294,7 @@ unsafe fn redraw(hwnd: HWND, at: POINT) {
     let screen = screen(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST));
     let o = keep::overlay();
     let scale = GetDpiForWindow(hwnd).max(96) as i32 * o.size as i32;
-    let back = if o.bare { None } else { Some(BACK) };
+    let back = if o.bare { Back::Bare } else { Back::Dark };
     let mut spots = None;
     let Some(p) = Picture::new(WIDTH, scale, screen.bottom - screen.top, back, |dc, n, px| {
         let (h, s) = paint(dc, n, o.bare, px);
@@ -312,6 +317,16 @@ unsafe fn put(hwnd: HWND, p: &Picture, at: POINT) {
     UpdateLayeredWindow(hwnd, null_mut(), &at, &SIZE { cx: p.w, cy: p.h }, p.dc, &POINT { x: 0, y: 0 }, 0, &blend, ULW_ALPHA);
 }
 
+/// What a window is drawn on
+enum Back<'a> {
+    /// Nothing: only what's drawn, over the game
+    Bare,
+    /// The overlay's own, which lets the game show through a little
+    Dark,
+    /// The one picked on the site for an unlock
+    Popup(&'a look::Popup),
+}
+
 /// A window drawn in memory, as high as what's in it
 struct Picture {
     dc: HDC,
@@ -332,9 +347,8 @@ impl Drop for Picture {
     }
 }
 impl Picture {
-    /// `scale`: the screen's dots per inch × our size in percent. `back`: how solid the background is, None for no background.
-    /// `paint` says how high it is
-    unsafe fn new(width: i32, scale: i32, most: i32, back: Option<u8>, paint: impl FnOnce(HDC, &Now, &dyn Fn(i32) -> i32) -> i32) -> Option<Picture> {
+    /// `scale`: the screen's dots per inch × our size in percent. `paint` says how high it is
+    unsafe fn new(width: i32, scale: i32, most: i32, back: Back, paint: impl FnOnce(HDC, &Now, &dyn Fn(i32) -> i32) -> i32) -> Option<Picture> {
         let px = |n: i32| n * scale / 9600;
         let w = px(width);
         let mut head: BITMAPINFO = std::mem::zeroed();
@@ -347,15 +361,16 @@ impl Picture {
             return None;
         }
         let old = SelectObject(dc, bmp);
-        let brush = CreateSolidBrush(draw::BG);
+        let brush = CreateSolidBrush(if let Back::Popup(p) = back { draw::colour(p.back) } else { draw::BG });
         FillRect(dc, &rect(0, 0, w, most), brush);
         DeleteObject(brush);
         let h = with(|n| paint(dc, n, &px)).min(most);
         GdiFlush();
         let all = std::slice::from_raw_parts_mut(bits as *mut [u8; 4], (w * h) as usize);
         match back {
-            Some(back) => see_through(all, w, h, px(ROUND), back),
-            None => shadowed(all, w, h, px(2).max(1)),
+            Back::Dark => see_through(all, w, h, px(ROUND), BACK),
+            Back::Popup(p) => edged(all, w, h, px(p.corner).min(h / 2), px(p.wide), p.edge),
+            Back::Bare => shadowed(all, w, h, px(2).max(1)),
         }
         Some(Picture {
             dc, bmp, old, w, h,
@@ -410,6 +425,22 @@ fn see_through(all: &mut [[u8; 4]], w: i32, h: i32, round: i32, back: u8) {
     }
 }
 
+/// Solid, with an edge of `wide` in its colour and its own corners
+fn edged(all: &mut [[u8; 4]], w: i32, h: i32, round: i32, wide: i32, edge: draw::Rgb) {
+    let (r, wide) = (round as f32, wide as f32);
+    for (i, p) in all.iter_mut().enumerate() {
+        let (x, y) = (i as i32 % w, i as i32 / w);
+        let (dx, dy) = (x.min(w - 1 - x) as f32 + 0.5, y.min(h - 1 - y) as f32 + 0.5);
+        // How far inside its outline
+        let deep = if dx < r && dy < r { r - (r - dx).hypot(r - dy) } else { dx.min(dy) };
+        let (a, line) = ((deep + 0.5).clamp(0.0, 1.0), (wide - deep + 0.5).clamp(0.0, 1.0));
+        for (c, e) in p.iter_mut().zip([edge[2], edge[1], edge[0]]) {
+            *c = ((*c as f32 + (e as f32 - *c as f32) * line) * a) as u8;
+        }
+        p[3] = (a * 255.0) as u8;
+    }
+}
+
 unsafe fn picture(dc: HDC, n: &Now, icon: &str, r: RECT, round: i32) {
     match n.icons.get(icon) {
         Some(p) => draw::icon_rgb(dc, r, p, ICON),
@@ -417,15 +448,16 @@ unsafe fn picture(dc: HDC, n: &Now, icon: &str, r: RECT, round: i32) {
     }
 }
 
-unsafe fn paint_big(dc: HDC, n: &Now, u: &Unlock, px: &dyn Fn(i32) -> i32) -> i32 {
+unsafe fn paint_big(dc: HDC, n: &Now, u: &Unlock, popup: Option<&look::Popup>, px: &dyn Fn(i32) -> i32) -> i32 {
     let font = |size: i32, weight: i32| CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, ANTIALIASED_QUALITY as u32, 0, wide("Segoe UI").as_ptr());
-    let (small, large) = (font(13, 600), font(20, 600));
+    let (small, large) = popup.map_or_else(|| (font(13, 600), font(20, 600)), |p| (draw::font(p.font, px(13), true), draw::font(p.font, px(20), true)));
+    let (text, title) = popup.map_or((draw::TEXT, draw::ACCENT), |p| (draw::colour(p.text), draw::colour(p.title)));
     let side = px(56);
     picture(dc, n, &u.what.icon, rect(px(14), px(14), side, side), px(8));
     let (left, right) = (px(84), px(BIG_WIDTH - 14));
-    draw::text(dc, small, draw::TEXT, RECT { left: right - px(90), top: px(14), right, bottom: px(32) }, DT_RIGHT, &u.count);
-    draw::text(dc, small, draw::ACCENT, RECT { left, top: px(14), right: right - px(94), bottom: px(32) }, DT_LEFT, &u.title);
-    let high = draw::lines(dc, large, draw::TEXT, RECT { left, top: px(34), right, bottom: px(34) }, 2, &u.what.name);
+    draw::text(dc, small, text, RECT { left: right - px(90), top: px(14), right, bottom: px(32) }, DT_RIGHT, &u.count);
+    draw::text(dc, small, title, RECT { left, top: px(14), right: right - px(94), bottom: px(32) }, DT_LEFT, &u.title);
+    let high = draw::lines(dc, large, text, RECT { left, top: px(34), right, bottom: px(34) }, 2, &u.what.name);
     DeleteObject(small);
     DeleteObject(large);
     (px(34) + high).max(px(14) + side) + px(14)
@@ -588,12 +620,12 @@ mod tests {
         hear(&json!({ "t": "icon", "id": "i", "px": icon }));
         hear(&json!({ "t": "icon", "id": "short", "px": "20c060" }));
         assert!(!open());
-        let draw = |v: Value, back: Option<u8>| {
+        let draw = |v: Value, bare: bool| {
             hear(&json!({ "t": "overlay", "view": v }));
             let mut spots = None;
             let p = unsafe {
-                Picture::new(WIDTH, 9600, 1000, back, |dc, n, px| {
-                    let (h, s) = paint(dc, n, back.is_none(), px);
+                Picture::new(WIDTH, 9600, 1000, if bare { Back::Bare } else { Back::Dark }, |dc, n, px| {
+                    let (h, s) = paint(dc, n, bare, px);
                     spots = Some(s);
                     h
                 })
@@ -601,20 +633,29 @@ mod tests {
             (p.unwrap(), spots.unwrap())
         };
         let step = json!({ "name": "Portal 2", "done": 1, "total": 2, "step": "Finish the story", "finish": "k", "miss": [{ "name": "Smash TV" }], "items": [{ "name": "Wake Up Call", "tip": "Survive", "icon": "i" }] });
-        let (small, none) = draw(json!({ "name": "Portal 2", "says": "No guide yet" }), Some(BACK));
-        let (full, both) = draw(step.clone(), Some(BACK));
+        let (small, none) = draw(json!({ "name": "Portal 2", "says": "No guide yet" }), false);
+        let (full, both) = draw(step.clone(), false);
         assert!(open() && small.h < full.h && full.h < 1000);
         assert!(none.finish.is_none() && both.finish.is_some());
         let has = |p: &Picture, c: [u8; 4]| p.px.contains(&c);
         assert!(has(&full, [0x60, 0xc0, 0x20, 255]) && !has(&small, [0x60, 0xc0, 0x20, 255]), "the icon");
         assert_eq!((full.px[0][3], full.px[(full.w * 20 + 4) as usize][3]), (0, BACK), "round corner, see-through back");
-        let (bare, nothing) = draw(step, None);
+        let (bare, nothing) = draw(step, true);
         assert!(nothing.finish.is_none() && has(&bare, [0x60, 0xc0, 0x20, 255]));
         assert_eq!(bare.px[(bare.w * 20 + 4) as usize][3], 0, "no background");
         hear(&json!({ "t": "overlay", "asleep": true }));
         assert!(open());
         hear(&json!({ "t": "overlay", "view": null }));
         assert!(!open());
+    }
+
+    #[test]
+    fn dresses_an_unlock_as_picked() {
+        let u = Unlock { what: Item { name: "Smash TV".into(), ..Default::default() }, title: "Achievement unlocked".into(), count: "1 of 3".into() };
+        let p = look::Popup { back: [10, 20, 30], text: [255; 3], title: [200, 0, 0], edge: [0, 255, 0], wide: 2, corner: 8, font: 0 };
+        let drawn = unsafe { Picture::new(BIG_WIDTH, 9600, 400, Back::Popup(&p), |dc, n, px| paint_big(dc, n, &u, Some(&p), px)) }.unwrap();
+        let at = |x: i32, y: i32| drawn.px[(y * drawn.w + x) as usize];
+        assert_eq!((at(0, 0)[3], at(drawn.w / 2, 0), at(8, 20)), (0, [0, 255, 0, 255], [30, 20, 10, 255]), "its corner, edge and back");
     }
 
     #[test]
