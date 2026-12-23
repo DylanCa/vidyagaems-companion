@@ -78,6 +78,7 @@ Section Uninstall
   Delete "$APPDATA\${NAME}\key"
   Delete "$APPDATA\${NAME}\paused"
   Delete "$APPDATA\${NAME}\no-updates"
+  Delete "$APPDATA\${NAME}\overlay"
   RMDir "$APPDATA\${NAME}"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${NAME}"
   DeleteRegKey HKCU "${UNINSTALL}"

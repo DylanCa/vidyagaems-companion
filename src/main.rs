@@ -36,10 +36,11 @@ fn main() {
         return;
     }
     let (asks, asked) = std::sync::mpsc::channel();
-    let hwnd = tray::start(asks);
+    let (check, checks) = std::sync::mpsc::channel();
+    let hwnd = tray::start(asks, check);
     overlay::start(hwnd);
     std::thread::spawn(move || link::run(asked, |s| tray::show(hwnd, s)));
-    std::thread::spawn(move || update::run(hwnd, updated));
+    std::thread::spawn(move || update::run(hwnd, updated, checks));
     if !quiet && (updated || keep::key().is_none()) {
         unsafe { PostMessageW(hwnd as _, tray::SHOW, 0, 0) };
     }
