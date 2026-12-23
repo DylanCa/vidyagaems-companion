@@ -25,6 +25,8 @@ pub enum What {
     Sessions(usize, u32, u64, Option<u64>),
     /// Steam's facts on this many games
     Facts(usize),
+    /// The achievement lists of this many games
+    Lists(usize),
     /// What friends did: how many entries
     Friends(usize),
 }
@@ -41,6 +43,8 @@ pub enum Held {
     Sessions(Vec<Session>),
     /// As library.rs makes them
     Facts(Vec<Value>),
+    /// App, how many achievements
+    Lists(Vec<(u32, usize)>),
     Friends(Vec<Value>),
 }
 
@@ -157,6 +161,7 @@ impl Sent {
             What::Sessions(1, a, secs, None) => format!("{} in {}", hours(secs / 60), self.name(*a)),
             What::Sessions(n, ..) => format!("{} play sessions", thousands(*n as u64)),
             What::Facts(n) => format!("Tags and reviews of {}", games(*n)),
+            What::Lists(n) => format!("What achievements ask for in {}", games(*n)),
             What::Friends(n) => format!("{} from friends' activity", if *n == 1 { "1 entry".into() } else { format!("{} entries", thousands(*n as u64)) }),
         }
     }

@@ -652,7 +652,7 @@ unsafe fn sent_line(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32, fonts:
     let dot = match what {
         What::Playing(_) => look.green(),
         What::Stopped(_) => look.muted,
-        What::Playtime(..) | What::Sessions(..) | What::Facts(_) => look.blue(),
+        What::Playtime(..) | What::Sessions(..) | What::Facts(_) | What::Lists(_) => look.blue(),
         What::Changed(_) | What::Achievements(_) | What::Friends(_) => look.accent,
     };
     draw::text(c.dc, fonts[TEXT], text, at(24, 228), DT_LEFT, &said);
