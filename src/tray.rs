@@ -114,11 +114,12 @@ enum Page {
 }
 use Page::*;
 /// Its number, what it says, on which pages, where
-const BUTTONS: [(usize, &str, &[Page], [i32; 4]); 9] = [
+const BUTTONS: [(usize, &str, &[Page], [i32; 4]); 10] = [
     (SETTINGS, "Open the site", &[Code], [14, 184, 171, 34]),
     (COPY, "Copy the code", &[Code], [195, 184, 171, 34]),
     (SENDS, "Send data", &[Main], [20, 380, 340, 36]),
-    (SETTINGS, "Manage PCs on the site", &[Main], [14, 430, 352, 34]),
+    (SETTINGS, "Manage PCs on the site", &[Main], [195, 430, 171, 34]),
+    (OVERLAY_OPEN, "", &[Main], [14, 430, 171, 34]), // or hide it
     (CHECK, "", &[Code, Settings], [14, 230, 352, 28]), // update.rs says what
     (CHECK, "", &[Main, Settings], [14, 468, 352, 28]),
     (BACK_TO, "Back", &[Settings, Details], [12, 13, 28, 28]),
@@ -195,6 +196,9 @@ fn page() -> Page {
 /// Where the first row is: under the tabs, which are for a paired PC
 fn row_at() -> i32 {
     if paired() { 104 } else { 62 }
+}
+fn overlay_says() -> &'static str {
+    if overlay::open() { "Hide overlay" } else { "Show overlay" }
 }
 fn row_high() -> i32 {
     if tab().0 == settings::DATA { ROW_NOTED } else { ROW }
@@ -444,6 +448,9 @@ unsafe fn update(hwnd: HWND) {
         if id == CHECK {
             SetWindowTextW(h, wide(update::says()).as_ptr());
         }
+        if id == OVERLAY_OPEN {
+            SetWindowTextW(h, wide(overlay_says()).as_ptr());
+        }
         let here = pages.contains(&page) && (id != CHECK || page != Settings || tab().0 != settings::DATA) && (id != CHECK || pages.contains(&Main) == paired()); // there are two of that one
         visible(h, here && (![SETTINGS, COPY].contains(&id) || page == Main || !code.is_empty()));
     }
@@ -517,7 +524,7 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
             c.round(rect(px(28), px(row_at() + i * high), px(324), px(1).max(1)), 0.0, Fill::solid(look.line));
         }
         if tab().0 == settings::DATA {
-            draw::lines(c.dc, fonts[SMALL], muted, at(22, row_at() + rows * high + 9, 336, 34), 2, "Off means it isn't sent from now on. To delete what was sent before: on the site, in Settings › Account.");
+            draw::lines(c.dc, fonts[SMALL], muted, at(22, row_at() + rows * high + 9, 336, 34), 2, "Off: not sent from now on. Delete what was sent on the site, in Settings › Account.");
         }
         if paired() {
             c.round(at(14, 58, 352, 32), px(look.ctl()) as f32, Fill { colour: look.text, top: 0.07, low: 0.07 });
@@ -703,7 +710,7 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
             _ => {
                 c.round(r, round, veil(0.07 + lit));
                 c.ring(r, round, px(1) as f32, look.text, 0.1);
-                draw::text(c.dc, fonts[SMALL], text, inside(px(4), 0), DT_CENTER, label);
+                draw::text(c.dc, fonts[SMALL], text, inside(px(4), 0), DT_CENTER, if id == OVERLAY_OPEN { overlay_says() } else { label });
             }
         }
     }
@@ -804,7 +811,7 @@ unsafe fn menu(hwnd: HWND) {
         let into = |flags: u32, id: usize, label: &str| AppendMenuW(sub, flags, id, wide(label).as_ptr());
         let open = overlay::open();
         let with_key = |label: &str, key: usize| format!("{label}\t{}", keys::name(key));
-        into(MF_STRING, OVERLAY_OPEN, &with_key(if open { "Close" } else { "Show" }, keys::SHOW));
+        into(MF_STRING, OVERLAY_OPEN, &with_key(if open { "Hide" } else { "Show" }, keys::SHOW));
         let on = if open { MF_STRING } else { MF_GRAYED };
         into(on, OVERLAY_DONE, &with_key("Mark what's at the top as done", keys::DONE));
         into(on, OVERLAY_SKIP, &with_key("Skip what's at the top", keys::SKIP));
@@ -926,7 +933,10 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             APP.with_borrow(|a| a.as_ref().map(|a| a.checks.send(())));
             open_window(hwnd); // it says how it goes
         }
-        OVERLAY_OPEN => overlay::toggle(),
+        OVERLAY_OPEN => {
+            overlay::toggle();
+            update(hwnd);
+        }
         OVERLAY_DONE => overlay::press("tick"),
         OVERLAY_SKIP => overlay::press("skip"),
         OVERLAY_KEYS => keys::open(hwnd),

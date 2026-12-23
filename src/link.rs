@@ -347,7 +347,9 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
                 let mut apps = std::mem::take(&mut wanted).into_iter().collect();
                 keep_ours(&mut apps, &steam);
                 let list = library::facts(steam.root(), &apps);
-                sent::with(|s| s.add(sent::What::Facts(list.len()), Held::Facts(list.clone())));
+                if !list.is_empty() {
+                    sent::with(|s| s.add(sent::What::Facts(list.len()), Held::Facts(list.clone())));
+                }
                 out.push(json!({ "t": "facts", "list": list }));
             }
             if since.is_some() && on(Kind::Friends) && friends_at.is_none_or(|t| t.elapsed() > FRIENDS_EVERY) {
