@@ -1,6 +1,7 @@
 // Keyboard shortcuts for the overlay: show or hide it, mark what's at the top as done, skip it. Windows tells us when one of these
 // three is pressed (RegisterHotKey) and nothing about any other key: we don't listen to the keyboard. The last two are only taken while
 // the overlay is open. Changed or turned off on the settings page.
+use crate::lang::tr;
 use crate::{keep, overlay};
 use std::cell::Cell;
 use std::ptr::null_mut;
@@ -37,7 +38,7 @@ fn said(key: u16) -> String {
     let mut key_name = [0u16; 40];
     let more = ((key >> 8) as u32 & HOTKEYF_EXT != 0) as u32;
     let n = unsafe { GetKeyNameTextW((MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) << 16 | more << 24) as i32, key_name.as_mut_ptr(), 40) };
-    let held = [(MOD_CONTROL, "Ctrl+"), (MOD_SHIFT, "Shift+"), (MOD_ALT, "Alt+")];
+    let held = [(MOD_CONTROL, "Ctrl+"), (MOD_SHIFT, tr!("Shift+")), (MOD_ALT, "Alt+")];
     held.into_iter().filter(|(m, _)| mods & m != 0).map(|h| h.1).chain([String::from_utf16_lossy(&key_name[..n.max(0) as usize]).as_str()]).collect()
 }
 
@@ -108,18 +109,18 @@ fn shortcut(key: VIRTUAL_KEY, shift: bool, ctrl: bool, alt: bool, more: bool) ->
 /// For its row: its keys, or why they can't work
 pub fn says(which: usize) -> String {
     if WAITING.get() == Some(which) {
-        return "Press the keys…".into();
+        return tr!("Press the keys…").into();
     }
     let keys = keep::keys();
     let (key, owner) = (keys[which], OWNER.get());
     if key == 0 {
-        return "Off".into();
+        return tr!("Off").into();
     }
     if keys[..which].contains(&key) {
-        return format!("{} is there twice", said(key));
+        return tr!("{0} is there twice", said(key));
     }
     let ours = TAKEN.get()[which] == key || unsafe { take(owner, which, key) && UnregisterHotKey(owner, which as i32) != 0 };
-    if ours { said(key) } else { format!("Another program has {}", said(key)) }
+    if ours { said(key) } else { tr!("Another program has {0}", said(key)) }
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 // What this PC knows about your games, for our window only: your achievements, play sessions and hours, from Steam's own
 // files. None of it needs the site, and nothing is sent from here (that's link.rs). Read while the window shows and when a game closes.
+use crate::lang::{self, tr};
 use crate::details::{fact, long, Row, To};
 use crate::sent::{self, hours};
 use crate::sessions::{self, Session};
@@ -64,6 +65,7 @@ pub fn run(hwnd: isize) {
     let (mut me, mut news, mut recapped) = (None, 0, None::<Session>);
     let (mut steam, mut files) = (Steam::default(), HashMap::<u32, Read>::new());
     let mut named = HashSet::new(); // looked for in Steam's files
+    let mut said = lang::steam(); // the language of the achievements' names
     loop {
         let count = sessions::news();
         if count != news || tray::visible(hwnd) {
@@ -72,6 +74,9 @@ pub fn run(hwnd: isize) {
                 me = is;
                 (steam, files) = Default::default();
                 with(|m| *m = Mine { count: m.count + 1, ..Default::default() });
+            }
+            if std::mem::replace(&mut said, lang::steam()) != lang::steam() {
+                files.clear();
             }
             if let Some(me) = me {
                 look(&mut steam, &mut files, &mut named, me);
@@ -147,17 +152,17 @@ fn name(app: u32) -> String {
 /// "Today", "Yesterday", or the date
 pub fn day(at: u64, now: u64) -> String {
     match (win::local(now) / DAY).checked_sub(win::local(at) / DAY) {
-        _ if at == 0 => "Date not known".into(),
-        Some(0) => "Today".into(),
-        Some(1) => "Yesterday".into(),
+        _ if at == 0 => tr!("Date not known").into(),
+        Some(0) => tr!("Today").into(),
+        Some(1) => tr!("Yesterday").into(),
         _ => win::date(at).0,
     }
 }
 fn from_to(s: &Session) -> String {
-    format!("{} to {}", win::date(s.start).1, win::date(s.end).1)
+    tr!("{0} to {1}", win::date(s.start).1, win::date(s.end).1)
 }
-pub fn count(n: usize, what: &str) -> String {
-    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+pub fn achievements(n: usize) -> String {
+    if lang::one(n as u64) { tr!("{0} achievement", n) } else { tr!("{0} achievements", n) }
 }
 fn played(all: &[&Session]) -> u64 {
     all.iter().map(|s| s.end - s.start).sum()
@@ -180,11 +185,11 @@ impl Mine {
         let mut out = Vec::new();
         let row = |s: &Session, right: String| {
             let got = self.unlocked_in(s).len();
-            let under = if got > 0 { format!("{} · {}", from_to(s), count(got, "achievement")) } else { from_to(s) };
+            let under = if got > 0 { format!("{} · {}", from_to(s), achievements(got)) } else { from_to(s) };
             Row::Link { dot: None, left: name(s.app), right, under, to: To::Session(s.app, s.start) }
         };
         if let Some(s) = &self.playing {
-            out.push(Row::Head("Playing now".into()));
+            out.push(Row::Head(tr!("Playing now").into()));
             out.push(row(s, long(s.end - s.start)));
         }
         for some in self.sessions.chunk_by(|a, b| win::local(a.start) / DAY == win::local(b.start) / DAY) {
@@ -207,25 +212,25 @@ impl Mine {
     pub fn recap(&self, app: u32, start: u64, now: u64) -> (String, String, Vec<Row>) {
         let Some(s) = self.find(app, start) else { return (name(app), String::new(), vec![]) };
         let going = self.playing.as_ref() == Some(s);
-        let when = format!("{}, {}", day(s.start, now), if going { format!("since {}", win::date(s.start).1) } else { from_to(s) });
-        let mut out = vec![fact(if going { "Played so far" } else { "Played" }, long(s.end - s.start))];
+        let when = format!("{}, {}", day(s.start, now), if going { tr!("since {0}", win::date(s.start).1) } else { from_to(s) });
+        let mut out = vec![fact(if going { tr!("Played so far") } else { tr!("Played") }, long(s.end - s.start))];
         if let Some(w) = s.spent {
-            let some = [("In the game", w.front), ("In another window", w.back), ("Away", w.away)];
+            let some = [(tr!("In the game"), w.front), (tr!("In another window"), w.back), (tr!("Away"), w.away)];
             out.extend(some.into_iter().filter(|w| w.1 > 0).map(|(what, n)| fact(what, long(n))));
         }
         let mut got = self.unlocked_in(s);
         got.sort_by_key(|u| u.at);
         if !got.is_empty() {
-            out.push(Row::Head(format!("Unlocked: {}", got.len())));
+            out.push(Row::Head(tr!("Unlocked: {0}", got.len())));
             out.extend(got.iter().map(|u| fact(u.name.clone(), win::date(u.at).1)));
         }
         let progress = self.progress.get(&app).filter(|p| p.1 > 0);
         let next = sent::with(|s| s.next.get(&app).cloned()).filter(|_| progress.is_none_or(|p| p.0 < p.1));
         let minutes = self.games.iter().find(|g| g.appid == app).map(|g| g.minutes);
-        out.push(Row::Head("The game so far".into()));
-        out.extend(progress.map(|(n, of)| fact("Achievements", if n == of { format!("All {of}, that's 100%!") } else { format!("{n} of {of}") })));
-        out.extend(minutes.map(|m| fact("Played in all", hours(m))));
-        out.extend(next.map(|n| Row::Fact("Next".into(), String::new(), n)));
+        out.push(Row::Head(tr!("The game so far").into()));
+        out.extend(progress.map(|(n, of)| fact(tr!("Achievements"), if n == of { tr!("All {0}, that's 100%!", of) } else { tr!("{0} of {1}", n, of) })));
+        out.extend(minutes.map(|m| fact(tr!("Played in all"), hours(m))));
+        out.extend(next.map(|n| Row::Fact(tr!("Next").into(), String::new(), n)));
         if out.last().is_some_and(|r| matches!(r, Row::Head(_))) {
             out.pop();
         }
@@ -237,15 +242,15 @@ impl Mine {
             let from = (win::local(now) / DAY + 1 - days) * DAY;
             let some: Vec<&Session> = self.playing.iter().chain(&self.sessions).filter(|s| win::local(s.start) >= from).collect();
             let got = self.unlocks.iter().filter(|u| u.at > 0 && win::local(u.at) >= from).count();
-            out.push(Row::Head(format!("Last {days} days on this PC")));
-            out.push(fact("Played", long(played(&some))));
-            out.push(fact("Sessions", some.len().to_string()));
-            out.push(fact("Achievements", got.to_string()));
+            out.push(Row::Head(tr!("Last {0} days on this PC", days)));
+            out.push(fact(tr!("Played"), long(played(&some))));
+            out.push(fact(tr!("Sessions"), some.len().to_string()));
+            out.push(fact(tr!("Achievements"), got.to_string()));
             if let Some(s) = some.iter().max_by_key(|s| s.end - s.start) {
-                out.push(Row::Fact("Longest session".into(), long(s.end - s.start), format!("{}, {}", name(s.app), day(s.start, now).to_lowercase())));
+                out.push(Row::Fact(tr!("Longest session").into(), long(s.end - s.start), format!("{}, {}", name(s.app), day(s.start, now).to_lowercase())));
             }
         }
-        for (title, of) in [("Most played in the last 2 weeks", (|g| g.lately) as fn(&Game) -> u64), ("Most played", |g| g.minutes)] {
+        for (title, of) in [(tr!("Most played in the last 2 weeks"), (|g| g.lately) as fn(&Game) -> u64), (tr!("Most played"), |g| g.minutes)] {
             let mut top: Vec<&Game> = self.games.iter().filter(|g| of(g) > 0).collect();
             top.sort_by_key(|g| std::cmp::Reverse(of(g)));
             if !top.is_empty() {
@@ -265,7 +270,7 @@ impl Mine {
                 let start = win::local(s.start);
                 (start + s.end - s.start).min(to).saturating_sub(start.max(from))
             });
-            (["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(d % 7) as usize], some.sum())
+            ([tr!("Thu"), tr!("Fri"), tr!("Sat"), tr!("Sun"), tr!("Mon"), tr!("Tue"), tr!("Wed")][(d % 7) as usize], some.sum())
         })
     }
 }

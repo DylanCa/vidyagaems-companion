@@ -1,9 +1,10 @@
 // The pages of the window that show things: Home, and those with a list that scrolls. tray.rs has the window itself.
+use crate::lang::{thousands, tr};
 use crate::details::{self, long, Dot, Row, To};
 use crate::draw::{self, colour, rect, Canvas, Fill};
 use crate::look::Look;
 use crate::{keep, mine};
-use crate::sent::{self, hours, thousands, Line};
+use crate::sent::{self, hours, Line};
 use crate::tray::{BOLD, BUTTON, SMALL, TEXT, TITLE_FONT};
 use crate::win;
 use windows_sys::Win32::Foundation::RECT;
@@ -62,10 +63,10 @@ impl View {
             Of::Tab(LOG) => Default::default(),
             Of::Tab(t) => mine::with(|m| (String::new(), String::new(), if *t == ACHIEVEMENTS { m.unlock_rows(now) } else { m.session_rows(now) })),
             Of::Session(app, start) => mine::with(|m| m.recap(*app, *start, now)),
-            Of::Stats => ("Stats".into(), "From Steam's files on this PC".into(), mine::with(|m| m.stat_rows(now))),
+            Of::Stats => (tr!("Stats").into(), tr!("From Steam's files on this PC").into(), mine::with(|m| m.stat_rows(now))),
             Of::Line(l) => sent::with(|s| {
-                let times = if l.times > 1 { format!(", {} times", l.times) } else { String::new() };
-                (s.say(&l.what), format!("Sent at {}{times}", l.at), details::rows(l, s))
+                let under = if l.times > 1 { tr!("Sent at {0}, {1} times", l.at, l.times) } else { tr!("Sent at {0}", l.at) };
+                (s.say(&l.what), under, details::rows(l, s))
             }),
         };
         if let Of::Tab(LOG) = self.of {
@@ -167,11 +168,11 @@ impl View {
         look.card(c, at(x, y, w, h), px);
         if self.rows.is_empty() {
             let says = match self.of {
-                Of::Tab(LOG) => if keep::sends() { "Nothing yet" } else { "Sending is off in Settings, under Data" },
-                _ if !mine::with(|m| m.ready) => "Reading Steam's files…",
-                Of::Tab(ACHIEVEMENTS) => "No achievements on this PC yet",
-                Of::Tab(_) => "No sessions on this PC yet",
-                _ => "Nothing to show",
+                Of::Tab(LOG) => if keep::sends() { tr!("Nothing yet") } else { tr!("Sending is off in Settings, under Data") },
+                _ if !mine::with(|m| m.ready) => tr!("Reading Steam's files…"),
+                Of::Tab(ACHIEVEMENTS) => tr!("No achievements on this PC yet"),
+                Of::Tab(_) => tr!("No sessions on this PC yet"),
+                _ => tr!("Nothing to show"),
             };
             draw::text(c.dc, fonts[TEXT], muted, at(x, y, w, h), DT_CENTER, says);
         }
@@ -249,8 +250,8 @@ pub const UNLOCKED: [i32; 4] = [14, 380, 352, 54];
 /// For screen readers, in the order above
 pub fn home_says() -> [String; 3] {
     mine::with(|m| {
-        let latest = m.latest().map_or("No sessions yet".into(), |s| format!("{}: {}", if m.playing.is_some() { "Now playing" } else { "Last session" }, sent::with(|n| n.name(s.app))));
-        [latest, format!("Last 7 days: {}. Stats", long(m.week(win::now()).iter().map(|d| d.1).sum())), m.unlocks.first().map_or("No achievements yet".into(), |u| format!("Latest achievement: {}", u.name))]
+        let latest = m.latest().map_or(tr!("No sessions yet").into(), |s| tr!("{0}: {1}", if m.playing.is_some() { tr!("Now playing") } else { tr!("Last session") }, sent::with(|n| n.name(s.app))));
+        [latest, tr!("Last 7 days: {0}. Stats", long(m.week(win::now()).iter().map(|d| d.1).sum())), m.unlocks.first().map_or(tr!("No achievements yet").into(), |u| tr!("Latest achievement: {0}", u.name))]
     })
 }
 
@@ -264,17 +265,17 @@ pub unsafe fn home(c: &mut Canvas, look: &Look, px: Px, fonts: Fonts) {
         look.card(c, at(x, y, w, h), px);
         let (what, name, time) = match m.latest() {
             Some(s) => {
-                let what = if m.playing.is_some() { "Now playing".into() } else { format!("Last session · {}, {}", mine::day(s.start, now), win::date(s.start).1) };
+                let what = if m.playing.is_some() { tr!("Now playing").into() } else { tr!("Last session · {0}, {1}", mine::day(s.start, now), win::date(s.start).1) };
                 (what, sent::with(|n| n.name(s.app)), long(s.end - s.start))
             }
-            None => ("Last session".into(), if m.ready { "None on this PC yet" } else { "Reading Steam's files…" }.into(), String::new()),
+            None => (tr!("Last session").into(), if m.ready { tr!("None on this PC yet") } else { tr!("Reading Steam's files…") }.into(), String::new()),
         };
         draw::text(c.dc, fonts[SMALL], muted, at(x + 14, y + 8, 304, 17), DT_LEFT, &what);
         let progress = m.latest().and_then(|s| m.progress.get(&s.app)).filter(|p| p.1 > 0);
         draw::text(c.dc, fonts[BOLD], text, at(x + 14, y + 26, 220, 20), DT_LEFT, &name);
         draw::text(c.dc, fonts[TEXT], muted, at(x + 238, y + 26, 100, 20), DT_RIGHT, &time);
         if let Some((n, of)) = progress {
-            draw::text(c.dc, fonts[SMALL], muted, at(x + 238, y + 46, 100, 17), DT_RIGHT, &format!("{n} of {of}"));
+            draw::text(c.dc, fonts[SMALL], muted, at(x + 238, y + 46, 100, 17), DT_RIGHT, &tr!("{0} of {1}", n, of));
             bar(c, at(x + 14, y + 52, 244, 6), look.track);
             bar(c, at(x + 14, y + 52, (244 * n.min(of) / of) as i32, 6), look.accent);
         }
@@ -283,7 +284,7 @@ pub unsafe fn home(c: &mut Canvas, look: &Look, px: Px, fonts: Fonts) {
         }
 
         let sum = |of: fn(&crate::steam::Game) -> u64| if m.ready { hours(m.games.iter().map(of).sum()) } else { "–".into() };
-        let tiles = [("Games played", if m.ready { thousands(m.games.len() as u64) } else { "–".into() }), ("Played in all", sum(|g| g.minutes)), ("Last 2 weeks", sum(|g| g.lately))];
+        let tiles = [(tr!("Games played"), if m.ready { thousands(m.games.len() as u64) } else { "–".into() }), (tr!("Played in all"), sum(|g| g.minutes)), (tr!("Last 2 weeks"), sum(|g| g.lately))];
         for (i, (name, v)) in tiles.into_iter().enumerate() {
             let x = 14 + i as i32 * 121;
             look.card(c, at(x, 182, 110, 54), px);
@@ -294,7 +295,7 @@ pub unsafe fn home(c: &mut Canvas, look: &Look, px: Px, fonts: Fonts) {
         let [x, y, w, h] = WEEK;
         look.card(c, at(x, y, w, h), px);
         let week = m.week(now);
-        draw::text(c.dc, fonts[TITLE_FONT], text, at(x + 14, y + 8, 200, 20), DT_LEFT, "Last 7 days");
+        draw::text(c.dc, fonts[TITLE_FONT], text, at(x + 14, y + 8, 200, 20), DT_LEFT, tr!("Last 7 days"));
         draw::text(c.dc, fonts[TEXT], muted, at(x + 194, y + 8, 130, 20), DT_RIGHT, &long(week.iter().map(|d| d.1).sum()));
         arrow(c, look, px, px(x + w - 17), px(y + 18));
         let most = week.iter().map(|d| d.1).max().unwrap_or(0).max(3600);
@@ -307,9 +308,9 @@ pub unsafe fn home(c: &mut Canvas, look: &Look, px: Px, fonts: Fonts) {
 
         let [x, y, w, h] = UNLOCKED;
         look.card(c, at(x, y, w, h), px);
-        draw::text(c.dc, fonts[SMALL], muted, at(x + 14, y + 8, 304, 17), DT_LEFT, &m.unlocks.first().map_or("Latest achievement".into(), |u| format!("Latest achievement · {}", sent::with(|n| n.name(u.app)))));
+        draw::text(c.dc, fonts[SMALL], muted, at(x + 14, y + 8, 304, 17), DT_LEFT, &m.unlocks.first().map_or(tr!("Latest achievement").into(), |u| tr!("Latest achievement · {0}", sent::with(|n| n.name(u.app)))));
         let first = m.unlocks.first();
-        draw::text(c.dc, fonts[BOLD], text, at(x + 14, y + 26, 240, 20), DT_LEFT, first.map_or("None on this PC yet", |u| &u.name));
+        draw::text(c.dc, fonts[BOLD], text, at(x + 14, y + 26, 240, 20), DT_LEFT, first.map_or(tr!("None on this PC yet"), |u| &u.name));
         draw::text(c.dc, fonts[TEXT], muted, at(x + 238, y + 26, 100, 20), DT_RIGHT, &first.map_or(String::new(), |u| mine::day(u.at, now)));
         arrow(c, look, px, px(x + w - 17), px(y + 17));
     });

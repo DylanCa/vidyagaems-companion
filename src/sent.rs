@@ -1,4 +1,5 @@
 // The log: what was sent lately and whether the site was there, for the window (tray.rs): kept in memory only, gone when the helper stops.
+use crate::lang::{self, thousands, tr};
 use crate::sessions::Session;
 use crate::news::Part;
 use crate::steam::{Achievements, Game};
@@ -158,7 +159,7 @@ impl Sent {
         self.names.contains_key(&app)
     }
     pub fn name(&self, app: u32) -> String {
-        self.names.get(&app).cloned().unwrap_or_else(|| format!("App {app}"))
+        self.names.get(&app).cloned().unwrap_or_else(|| tr!("App {0}", app))
     }
     pub fn achievement(&self, app: u32, name: &str) -> String {
         self.achievements.get(&(app, name.to_string())).cloned().unwrap_or_else(|| name.into())
@@ -166,39 +167,36 @@ impl Sent {
     /// A line for people
     pub fn say(&self, what: &What) -> String {
         match what {
-            What::Playing(a) => format!("You're playing {}", self.name(*a)),
-            What::Stopped(a) => format!("You stopped playing {}", self.name(*a)),
-            What::Playtime(_, c) if c.len() == 1 => format!("{} played in {}", hours(c[0].1), self.name(c[0].0)),
-            What::Playtime(0, _) => "Your list of games changed".into(),
-            What::Playtime(n, _) => format!("Playtime of {}", games(*n)),
-            What::Changed(a) => format!("Something new in {}", self.name(*a)),
-            What::Achievements(l) if l.len() == 1 => format!("{} of {} achievements in {}", l[0].1, l[0].2, self.name(l[0].0)),
-            What::Achievements(l) => format!("Achievements of {}", games(l.len())),
-            What::Sessions(1, a, secs, Some(front)) => format!("{} in {}, {} really in it", hours(secs / 60), self.name(*a), hours(front / 60)),
-            What::Sessions(1, a, secs, None) => format!("{} in {}", hours(secs / 60), self.name(*a)),
-            What::Sessions(n, ..) => format!("{} play sessions", thousands(*n as u64)),
-            What::Facts(n) => format!("Tags and reviews of {}", games(*n)),
-            What::Lists(n) => format!("What achievements ask for in {}", games(*n)),
-            What::Friends(n) => format!("{} from friends' activity", if *n == 1 { "1 entry".into() } else { format!("{} entries", thousands(*n as u64)) }),
-            What::Online => "Connected to the site".into(),
-            What::Offline => "Connection lost".into(),
+            What::Playing(a) => tr!("You're playing {0}", self.name(*a)),
+            What::Stopped(a) => tr!("You stopped playing {0}", self.name(*a)),
+            What::Playtime(_, c) if c.len() == 1 => tr!("{0} played in {1}", hours(c[0].1), self.name(c[0].0)),
+            What::Playtime(0, _) => tr!("Your list of games changed").into(),
+            What::Playtime(n, _) => tr!("Playtime of {0}", games(*n)),
+            What::Changed(a) => tr!("Something new in {0}", self.name(*a)),
+            What::Achievements(l) if l.len() == 1 => tr!("{0} of {1} achievements in {2}", l[0].1, l[0].2, self.name(l[0].0)),
+            What::Achievements(l) => tr!("Achievements of {0}", games(l.len())),
+            What::Sessions(1, a, secs, Some(front)) => tr!("{0} in {1}, {2} really in it", hours(secs / 60), self.name(*a), hours(front / 60)),
+            What::Sessions(1, a, secs, None) => tr!("{0} in {1}", hours(secs / 60), self.name(*a)),
+            What::Sessions(n, ..) => tr!("{0} play sessions", thousands(*n as u64)),
+            What::Facts(n) => tr!("Tags and reviews of {0}", games(*n)),
+            What::Lists(n) => tr!("What achievements ask for in {0}", games(*n)),
+            What::Friends(n) => if *n == 1 { tr!("1 entry from friends' activity").into() } else { tr!("{0} entries from friends' activity", thousands(*n as u64)) },
+            What::Online => tr!("Connected to the site").into(),
+            What::Offline => tr!("Connection lost").into(),
         }
     }
 }
 
 pub fn games(n: usize) -> String {
-    format!("{} game{}", thousands(n as u64), if n == 1 { "" } else { "s" })
+    let (one, n) = (lang::one(n as u64), thousands(n as u64));
+    if one { tr!("{0} game", n) } else { tr!("{0} games", n) }
 }
 pub fn hours(minutes: u64) -> String {
     match minutes {
-        0..60 => format!("{minutes} min"),
-        60..6000 => format!("{:.1} h", minutes as f64 / 60.0),
-        _ => format!("{} h", thousands(minutes / 60)),
+        0..60 => tr!("{0} min", minutes),
+        60..6000 => tr!("{0} h", lang::tenths(minutes as f64 / 60.0)),
+        _ => tr!("{0} h", thousands(minutes / 60)),
     }
-}
-pub fn thousands(n: u64) -> String {
-    let s = n.to_string();
-    s.char_indices().flat_map(|(i, c)| (i > 0 && (s.len() - i) % 3 == 0).then_some(',').into_iter().chain([c])).collect()
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 // exclusive fullscreen covers it. It never takes the keyboard from the game.
 // Something you unlock shows big for some seconds, in a second window. Both are only as large as what they show, also without
 // their background: a window as large as the screen would cost the game more.
+use crate::lang::tr;
 use crate::draw::{self, rect};
 use crate::win::wide;
 use crate::{chime, keep, keys, tray, update};
@@ -74,8 +75,8 @@ impl Unlock {
     /// When the same game has more than before, with a new latest one: what you mark as done yourself is no unlock
     fn between(old: &View, new: &View) -> Option<Unlock> {
         let more = new.done.checked_sub(old.done).filter(|m| *m > 0 && old.name == new.name && old.total == new.total && !new.got.name.is_empty() && old.got.name != new.got.name)?;
-        let title = if new.done == new.total { "That's 100%!".into() } else if more > 1 { format!("{more} achievements unlocked") } else { "Achievement unlocked".into() };
-        Some(Unlock { what: new.got.clone(), title, count: format!("{} of {}", new.done, new.total) })
+        let title = if new.done == new.total { tr!("That's 100%!").into() } else if more > 1 { tr!("{0} achievements unlocked", more) } else { tr!("Achievement unlocked").into() };
+        Some(Unlock { what: new.got.clone(), title, count: tr!("{0} of {1}", new.done, new.total) })
     }
 }
 #[derive(Default)]
@@ -150,7 +151,7 @@ pub fn said() -> (Option<String>, Option<&'static str>) {
 /// Opens it: the site hears that it's open and sends the step
 pub fn show() {
     with(|n| {
-        n.view.get_or_insert_with(|| View { name: "Vidyagaems".into(), says: "Looking for your step…".into(), ..Default::default() });
+        n.view.get_or_insert_with(|| View { name: "Vidyagaems".into(), says: tr!("Looking for your step…").into(), ..Default::default() });
     });
     changed();
 }
@@ -450,7 +451,7 @@ unsafe fn paint(dc: HDC, n: &Now, bare: bool, px: &dyn Fn(i32) -> i32) -> (i32, 
     if !bare {
         draw::text(dc, bold, muted, close, DT_CENTER, "×");
     }
-    let count = if v.total > 0 { format!("{} of {}", v.done, v.total) } else { String::new() };
+    let count = if v.total > 0 { tr!("{0} of {1}", v.done, v.total) } else { String::new() };
     draw::text(dc, small, muted, RECT { left: right - px(100), top: y, right: right - px(22), bottom: y + px(18) }, DT_RIGHT, &count);
     draw::text(dc, bold, draw::TEXT, RECT { left, top: y, right: right - px(if v.total > 0 { 92 } else { 22 }), bottom: y + px(18) }, DT_LEFT, &v.name);
     y += px(24);
@@ -467,18 +468,18 @@ unsafe fn paint(dc: HDC, n: &Now, bare: bool, px: &dyn Fn(i32) -> i32) -> (i32, 
     if !v.finish.is_empty() && !bare {
         let b = rect(left, y, px(150), px(28));
         draw::round(dc, b, px(8), draw::ACCENT, draw::BG);
-        draw::text(dc, bold, draw::BG, b, DT_CENTER, "I finished the game");
+        draw::text(dc, bold, draw::BG, b, DT_CENTER, tr!("I finished the game"));
         finish = Some(b);
         y += px(36);
     }
     if bare && !v.finish.is_empty() {
         let key = keys::name(keys::DONE);
-        let how = if key.is_empty() { "Say so in the Companion" } else { &key };
-        say(&mut y, left, normal, draw::ACCENT, 2, 6, &format!("Finished the game? {how}")); // no clicks here
+        let how = if key.is_empty() { tr!("Say so in the Companion") } else { &key };
+        say(&mut y, left, normal, draw::ACCENT, 2, 6, &tr!("Finished the game? {0}", how)); // no clicks here
     }
     if !v.miss.is_empty() {
         let top = y;
-        say(&mut y, left + px(10), bold, draw::YELLOW, 1, 1, "Don't miss");
+        say(&mut y, left + px(10), bold, draw::YELLOW, 1, 1, tr!("Don't miss"));
         for m in &v.miss {
             say(&mut y, left + px(10), normal, draw::TEXT, 2, 0, &m.name);
             say(&mut y, left + px(10), small, muted, 3, 3, &m.tip);
@@ -497,8 +498,8 @@ unsafe fn paint(dc: HDC, n: &Now, bare: bool, px: &dyn Fn(i32) -> i32) -> (i32, 
     say(&mut y, left, small, muted, 1, 5, &v.more);
     say(&mut y, left, small, muted, 3, 5, &v.near);
     let foot = match n {
-        Now { offline: true, .. } => "Not connected. Trying again soon",
-        Now { asleep: true, .. } => "Open the Companion on the site to keep this up to date",
+        Now { offline: true, .. } => tr!("Not connected. Trying again soon"),
+        Now { asleep: true, .. } => tr!("Open the Companion on the site to keep this up to date"),
         _ => "",
     };
     for (colour, s) in [(draw::ACCENT, n.did.as_str()), (draw::GREEN, v.last.as_str()), (draw::YELLOW, foot)] {

@@ -3,6 +3,7 @@
 // public key inside this program (KEY), the file is exactly the one that was signed, and it's newer than us.
 // Someone who can change the release but doesn't have the private key can't get anything installed.
 // A helper built by hand has no KEY and never updates itself.
+use crate::lang::{self, text};
 use crate::{keep, overlay, sent, tray, win};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -30,9 +31,9 @@ pub fn first() -> bool {
 }
 
 /// What the button says
-static SAYS: Mutex<&str> = Mutex::new("Check for updates");
+static SAYS: Mutex<&'static str> = Mutex::new(text!("Check for updates"));
 pub fn says() -> &'static str {
-    *SAYS.lock().unwrap_or_else(|e| e.into_inner())
+    lang::of(*SAYS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 fn say(hwnd: isize, what: &'static str) {
     *SAYS.lock().unwrap_or_else(|e| e.into_inner()) = what;
@@ -54,7 +55,7 @@ pub fn run(hwnd: isize, mut updated: bool, checks: Receiver<()>) {
             let _ = std::fs::remove_file(setup(env!("CARGO_PKG_VERSION"))); // the installer that brought us, done by now
         }
         if KEY.is_none() {
-            say(hwnd, "Built by hand: it can't update itself");
+            say(hwnd, text!("Built by hand: it can't update itself"));
             wait = EVERY;
             continue;
         }
@@ -63,20 +64,20 @@ pub fn run(hwnd: isize, mut updated: bool, checks: Receiver<()>) {
             continue;
         }
         if asked {
-            say(hwnd, "Checking…");
+            say(hwnd, text!("Checking…"));
         }
         let playing = !asked && (overlay::open() || sent::with(|s| s.playing.is_some()));
         let found = if playing { Err(Offline) } else { newer() };
         if let Ok(Some(file)) = &found {
-            say(hwnd, "Updating…");
+            say(hwnd, text!("Updating…"));
             if install(file, tray::visible(hwnd)) {
                 return tray::quit(hwnd);
             }
         }
         let (says, next) = match &found {
-            Ok(None) => ("You have the latest version. Check again", EVERY),
-            Ok(Some(_)) => ("The update didn't start. Try again", EVERY),
-            Err(Offline) => ("Can't reach GitHub. Try again", RETRY),
+            Ok(None) => (text!("You have the latest version. Check again"), EVERY),
+            Ok(Some(_)) => (text!("The update didn't start. Try again"), EVERY),
+            Err(Offline) => (text!("Can't reach GitHub. Try again"), RETRY),
         };
         wait = next;
         if asked || matches!(found, Ok(Some(_))) {
