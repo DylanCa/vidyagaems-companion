@@ -46,13 +46,19 @@ fn turn(off: &str, on: bool) {
     let _ = if on { std::fs::remove_file(off) } else { std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(off, "")) };
 }
 
-/// The overlay's settings, kept as "<size> <through> <x> <y>"
+/// The overlay's settings, kept as "<size> <its switches> <x> <y>"
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Overlay {
     /// In percent, one of SIZES
     pub size: u32,
     /// Clicks go to the game under it
     pub through: bool,
+    /// Straight on the game, without a background. Clicks always go through
+    pub bare: bool,
+    /// No sound when something is unlocked
+    pub quiet: bool,
+    /// Unlocks aren't shown big
+    pub small: bool,
     pub at: Option<(i32, i32)>,
 }
 pub const SIZES: [(u32, &str); 3] = [(85, "Small"), (100, "Normal"), (130, "Large")];
@@ -63,11 +69,13 @@ pub fn overlay() -> Overlay {
 fn read(s: &str) -> Overlay {
     let n: Vec<i32> = s.split(' ').filter_map(|n| n.parse().ok()).collect();
     let size = n.first().map(|s| *s as u32).filter(|s| SIZES.iter().any(|z| z.0 == *s)).unwrap_or(100);
-    Overlay { size, through: n.get(1) == Some(&1), at: n.get(2).copied().zip(n.get(3).copied()) }
+    let on = |flag: i32| n.get(1).is_some_and(|f| f & flag != 0);
+    Overlay { size, through: on(1), bare: on(2), quiet: on(4), small: on(8), at: n.get(2).copied().zip(n.get(3).copied()) }
 }
 pub fn set_overlay(o: Overlay) {
+    let flags = o.through as i32 | (o.bare as i32) << 1 | (o.quiet as i32) << 2 | (o.small as i32) << 3;
     let at = o.at.map(|(x, y)| format!(" {x} {y}")).unwrap_or_default();
-    let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(dir().join("overlay"), format!("{} {}{at}", o.size, o.through as u8)));
+    let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(dir().join("overlay"), format!("{} {flags}{at}", o.size)));
 }
 
 #[cfg(test)]
@@ -76,8 +84,9 @@ mod tests {
 
     #[test]
     fn reads_the_overlays_settings() {
-        assert_eq!(read(""), Overlay { size: 100, through: false, at: None });
-        assert_eq!(read("130 1 -1900 24"), Overlay { size: 130, through: true, at: Some((-1900, 24)) });
-        assert_eq!(read("7 0 5"), Overlay { size: 100, through: false, at: None });
+        let usual = Overlay { size: 100, through: false, bare: false, quiet: false, small: false, at: None };
+        assert_eq!(read(""), usual);
+        assert_eq!(read("130 1 -1900 24"), Overlay { size: 130, through: true, at: Some((-1900, 24)), ..usual });
+        assert_eq!(read("7 14 5"), Overlay { bare: true, quiet: true, small: true, ..usual });
     }
 }
