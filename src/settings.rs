@@ -48,7 +48,7 @@ pub const ROWS: [Row; 23] = [
     kind(Kind::Unlocks, "Achievements", "Your unlocks show right away", || keep::kind(Kind::Unlocks)),
     kind(Kind::Sessions, "Play sessions", "When you played, and the recap", || keep::kind(Kind::Sessions)),
     kind(Kind::Times, "Time really in the game", "For a more exact time left", || keep::kind(Kind::Times)),
-    kind(Kind::Facts, "Facts about your games", "Steam Deck and controller support", || keep::kind(Kind::Facts)),
+    kind(Kind::Facts, "Facts about your games", "Also helps others, without your name", || keep::kind(Kind::Facts)),
     kind(Kind::Friends, "Friends' activity", "What they did, only in your Feed", || keep::kind(Kind::Friends)),
     row(STARTING_ROW, 2, "When a game with a guide starts", Choice(&STARTING, || keep::OPENS.iter().position(|o| o.0 == keep::opens()).map(|i| OPENS + i))),
     row(RECAPS, 2, "Recap when a game closes", Switch(keep::recaps)),

@@ -198,6 +198,35 @@ pub fn achievement_names(root: &Path, app: u32) -> Vec<(String, String)> {
     })
     .collect()
 }
+/// An achievement as Steam describes it, whoever has it
+#[derive(Debug, Clone, PartialEq)]
+pub struct Described {
+    /// Its name in Steam's API
+    pub id: String,
+    pub name: String,
+    /// What it asks for, also of a hidden one
+    pub text: String,
+    pub hidden: bool,
+    /// The name of its picture's file
+    pub icon: String,
+}
+/// All the achievements of a game, in English. None at all when one of them has no English name
+pub fn achievement_list(root: &Path, app: u32) -> Vec<Described> {
+    let file = root.join("appcache").join("stats").join(format!("UserGameStatsSchema_{app}.bin"));
+    std::fs::read(file).ok().and_then(|b| described(&vdf::parse_binary(&b)?)).unwrap_or_default()
+}
+fn described(tree: &Node) -> Option<Vec<Described>> {
+    let stats = tree.entries().first()?.1.get("stats")?.entries();
+    let bits = stats.iter().filter_map(|(_, s)| s.get("bits")).flat_map(Node::entries).filter(|(_, b)| b.get("name").is_some());
+    bits.map(|(_, b)| {
+        let display = b.get("display")?;
+        let english = |key: &str| display.get(key).and_then(|t| t.get("english").unwrap_or(t).str()).map(str::to_string);
+        let hidden = display.get("hidden").is_some_and(|h| h.str() == Some("1") || h.int() == Some(1));
+        let icon = display.get("icon").and_then(Node::str).unwrap_or("").to_string();
+        Some(Described { id: b.get("name")?.str()?.into(), name: english("name").filter(|n| !n.is_empty())?, text: english("desc").unwrap_or_default(), hidden, icon })
+    }).collect()
+}
+
 /// What this account's friends are called, by SteamID
 pub fn friend_names(root: &Path, account: u32) -> Vec<(String, String)> {
     let Ok(b) = std::fs::read(root.join("userdata").join(account.to_string()).join("config").join("localconfig.vdf")) else { return vec![] };
@@ -304,6 +333,18 @@ mod tests {
         assert_eq!(s.achievements(620), Some(Achievements { appid: 620, total: 2, unlocked: vec!["LAST".into()], at: vec![1_700_000_000] }));
         assert_eq!(s.achievements(400), None);
         assert_eq!(s.see(Now { account: Some(7), playing: None }), Changes::default());
+    }
+
+    #[test]
+    fn describes_every_achievement() {
+        let said = |v: &str| map("name", &[text("english", v), text("french", "Non")].concat());
+        let one = |id: &str, display: &[u8]| map(id, &[text("name", id), map("display", display)].concat());
+        let list = |bits: &[u8]| described(&vdf::parse_binary(&map("620", &map("stats", &map("1", &map("bits", bits)))))?);
+        let door = one("DOOR", &[said("Lunacy"), map("desc", &text("english", "Open the door")), text("hidden", "1"), text("icon", "ab.jpg")].concat());
+        let plain = one("PLAIN", &[text("name", "Plain"), text("hidden", "0")].concat());
+        let is = |id: &str, name: &str, text: &str, hidden, icon: &str| Described { id: id.into(), name: name.into(), text: text.into(), hidden, icon: icon.into() };
+        assert_eq!(list(&[door.clone(), plain].concat()), Some(vec![is("DOOR", "Lunacy", "Open the door", true, "ab.jpg"), is("PLAIN", "Plain", "", false, "")]));
+        assert_eq!(list(&[door, one("BARE", &[])].concat()), None);
     }
 
     #[test]

@@ -78,6 +78,10 @@ pub fn rows(l: &Line, s: &Sent) -> Vec<Row> {
                 if tags > 0 { format!("{tags} tag{}", if tags == 1 { "" } else { "s" }) } else { String::new() },
             ]))
         }).collect(),
+        (Held::Lists(all), _) => {
+            let what = Fact("Of each achievement".into(), String::new(), "Its name, what it asks for, if it's hidden, and its picture's name. Not if you have it".into());
+            [what].into_iter().chain(all.iter().map(|(a, n)| fact(s.name(*a), format!("{n} achievement{}", if *n == 1 { "" } else { "s" })))).collect()
+        }
         (Held::Friends(all), _) => all.iter().map(|e| {
             let (who, app) = (e[2].as_str().unwrap_or(""), e[3].as_u64().unwrap_or(0) as u32);
             let game = s.name(app);
@@ -111,6 +115,7 @@ pub fn learn(l: &Line) {
         (Held::Achievements(a), _) => a.iter().map(|a| a.appid).collect(),
         (Held::Sessions(p), _) => p.iter().map(|p| p.app).collect(),
         (Held::Facts(f), _) => of(f, 0),
+        (Held::Lists(l), _) => l.iter().map(|l| l.0).collect(),
         (Held::Friends(f), _) => of(f, 3),
         (_, What::Playing(a) | What::Stopped(a) | What::Changed(a)) => HashSet::from([*a]),
         _ => HashSet::new(),
