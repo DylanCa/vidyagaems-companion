@@ -107,6 +107,14 @@ impl Steam {
         self.see(Now { account, playing: account.and((reg.app != 0).then_some(reg.app)) })
     }
 
+    /// The same for one account, also while Steam or the account is signed out
+    pub fn look_for(&mut self, account: u32) -> Changes {
+        let reg = win::steam_registry();
+        self.root = reg.path;
+        let playing = (reg.running && reg.account == account && reg.app != 0).then_some(reg.app);
+        self.see(Now { account: Some(account), playing })
+    }
+
     fn see(&mut self, now: Now) -> Changes {
         let mut changes = Changes { now: now != self.now, ..Default::default() };
         if now.account != self.now.account {
@@ -178,12 +186,24 @@ impl Steam {
         if !self.current(app, stamp(&path)?.0) {
             return None;
         }
-        let schema = parse_schema(&std::fs::read(self.root.join("appcache").join("stats").join(format!("UserGameStatsSchema_{app}.bin"))).ok()?);
-        if schema.is_empty() {
-            return None;
-        }
-        Some(unlocked(&schema, &vdf::parse_binary(&std::fs::read(&path).ok()?)?, app))
+        unlocked_in(&self.root, self.now.account?, app)
     }
+}
+
+/// The games with a file of this account's achievements here, and when each was written
+pub fn with_achievements(root: &Path, account: u32) -> Vec<(u32, Option<SystemTime>)> {
+    let start = format!("UserGameStats_{account}_");
+    let files = std::fs::read_dir(root.join("appcache").join("stats")).into_iter().flatten().flatten();
+    files.filter_map(|f| Some((f.file_name().to_str()?.strip_prefix(&start)?.strip_suffix(".bin")?.parse().ok()?, f.metadata().ok().and_then(|m| m.modified().ok())))).collect()
+}
+/// What that file says, also when newer achievements are only known to another PC (see `current`)
+pub fn unlocked_in(root: &Path, account: u32, app: u32) -> Option<Achievements> {
+    let stats = root.join("appcache").join("stats");
+    let schema = parse_schema(&std::fs::read(stats.join(format!("UserGameStatsSchema_{app}.bin"))).ok()?);
+    if schema.is_empty() {
+        return None;
+    }
+    Some(unlocked(&schema, &vdf::parse_binary(&std::fs::read(stats.join(format!("UserGameStats_{account}_{app}.bin"))).ok()?)?, app))
 }
 
 /// What the achievements of a game are called: their names in Steam's API, and those people see
@@ -198,6 +218,35 @@ pub fn achievement_names(root: &Path, app: u32) -> Vec<(String, String)> {
     })
     .collect()
 }
+/// An achievement as Steam describes it, whoever has it
+#[derive(Debug, Clone, PartialEq)]
+pub struct Described {
+    /// Its name in Steam's API
+    pub id: String,
+    pub name: String,
+    /// What it asks for, also of a hidden one
+    pub text: String,
+    pub hidden: bool,
+    /// The name of its picture's file
+    pub icon: String,
+}
+/// All the achievements of a game, in English. None at all when one of them has no English name
+pub fn achievement_list(root: &Path, app: u32) -> Vec<Described> {
+    let file = root.join("appcache").join("stats").join(format!("UserGameStatsSchema_{app}.bin"));
+    std::fs::read(file).ok().and_then(|b| described(&vdf::parse_binary(&b)?)).unwrap_or_default()
+}
+fn described(tree: &Node) -> Option<Vec<Described>> {
+    let stats = tree.entries().first()?.1.get("stats")?.entries();
+    let bits = stats.iter().filter_map(|(_, s)| s.get("bits")).flat_map(Node::entries).filter(|(_, b)| b.get("name").is_some());
+    bits.map(|(_, b)| {
+        let display = b.get("display")?;
+        let english = |key: &str| display.get(key).and_then(|t| t.get("english").unwrap_or(t).str()).map(str::to_string);
+        let hidden = display.get("hidden").is_some_and(|h| h.str() == Some("1") || h.int() == Some(1));
+        let icon = display.get("icon").and_then(Node::str).unwrap_or("").to_string();
+        Some(Described { id: b.get("name")?.str()?.into(), name: english("name").filter(|n| !n.is_empty())?, text: english("desc").unwrap_or_default(), hidden, icon })
+    }).collect()
+}
+
 /// What this account's friends are called, by SteamID
 pub fn friend_names(root: &Path, account: u32) -> Vec<(String, String)> {
     let Ok(b) = std::fs::read(root.join("userdata").join(account.to_string()).join("config").join("localconfig.vdf")) else { return vec![] };
@@ -307,11 +356,25 @@ mod tests {
     }
 
     #[test]
+    fn describes_every_achievement() {
+        let said = |v: &str| map("name", &[text("english", v), text("french", "Non")].concat());
+        let one = |id: &str, display: &[u8]| map(id, &[text("name", id), map("display", display)].concat());
+        let list = |bits: &[u8]| described(&vdf::parse_binary(&map("620", &map("stats", &map("1", &map("bits", bits)))))?);
+        let door = one("DOOR", &[said("Lunacy"), map("desc", &text("english", "Open the door")), text("hidden", "1"), text("icon", "ab.jpg")].concat());
+        let plain = one("PLAIN", &[text("name", "Plain"), text("hidden", "0")].concat());
+        let is = |id: &str, name: &str, text: &str, hidden, icon: &str| Described { id: id.into(), name: name.into(), text: text.into(), hidden, icon: icon.into() };
+        assert_eq!(list(&[door.clone(), plain].concat()), Some(vec![is("DOOR", "Lunacy", "Open the door", true, "ab.jpg"), is("PLAIN", "Plain", "", false, "")]));
+        assert_eq!(list(&[door, one("BARE", &[])].concat()), None);
+    }
+
+    #[test]
     fn says_nothing_when_it_was_played_on_another_pc_since() {
         let later = unix(SystemTime::now()) + 5 * HOUR; // after the file was written
         let mut s = folder("elsewhere", later, "");
         s.see(Now { account: Some(7), playing: None });
         assert_eq!(s.achievements(620), None);
+        assert_eq!(with_achievements(&s.root, 7).iter().map(|a| a.0).collect::<Vec<_>>(), [620]);
+        assert_eq!(unlocked_in(&s.root, 7, 620).map(|a| a.unlocked.len()), Some(1)); // for our own window it's still good
         s.see(Now { account: Some(7), playing: Some(620) }); // now it runs here: Steam brought it up to date
         assert!(s.achievements(620).is_some());
 

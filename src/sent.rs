@@ -1,4 +1,4 @@
-// What was sent lately, for the window (tray.rs): kept in memory only, gone when the helper stops.
+// The log: what was sent lately and whether the site was there, for the window (tray.rs): kept in memory only, gone when the helper stops.
 use crate::sessions::Session;
 use crate::steam::{Achievements, Game, Library};
 use serde_json::Value;
@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 /// "Sending data" stays this long after the last thing sent, else nobody would see it
 const JUST_NOW: Duration = Duration::from_secs(10);
-/// As many as the window shows
-pub const KEPT: usize = 5;
+/// Lines
+const KEPT: usize = 100;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum What {
@@ -25,8 +25,13 @@ pub enum What {
     Sessions(usize, u32, u64, Option<u64>),
     /// Steam's facts on this many games
     Facts(usize),
+    /// The achievement lists of this many games
+    Lists(usize),
     /// What friends did: how many entries
     Friends(usize),
+    /// Nothing was sent: the site can be reached, or not any more
+    Online,
+    Offline,
 }
 
 /// What a line held, for its details (details.rs)
@@ -41,11 +46,15 @@ pub enum Held {
     Sessions(Vec<Session>),
     /// As library.rs makes them
     Facts(Vec<Value>),
+    /// App, how many achievements
+    Lists(Vec<(u32, usize)>),
     Friends(Vec<Value>),
 }
 
 #[derive(Clone)]
 pub struct Line {
+    /// Another one for each line
+    pub id: u32,
     pub what: What,
     pub held: Held,
     /// As the clock beside the icon writes it
@@ -56,6 +65,8 @@ pub struct Line {
 
 #[derive(Default)]
 pub struct Sent {
+    /// Another number when something here changed
+    pub count: u32,
     pub lines: VecDeque<Line>,
     /// Told by the site: the files read here only have numbers
     names: HashMap<u32, String>,
@@ -65,11 +76,10 @@ pub struct Sent {
     /// The account it's about, as a SteamID
     pub me: Option<String>,
     pub playing: Option<u32>,
-    /// Unlocked and total in the running game
-    pub progress: Option<(usize, usize)>,
+    /// The site's next achievement for a game, from its recap
+    pub next: HashMap<u32, String>,
+    online: bool,
     minutes: HashMap<u32, u64>,
-    /// Games, minutes, minutes in the last two weeks
-    pub totals: Option<(usize, u64, u64)>,
     last: Option<Instant>,
 }
 
@@ -82,6 +92,10 @@ pub fn with<R>(f: impl FnOnce(&mut Sent) -> R) -> R {
 impl Sent {
     pub fn add(&mut self, what: What, held: Held) {
         self.last = Some(Instant::now());
+        self.write(what, held);
+    }
+    fn write(&mut self, what: What, held: Held) {
+        self.count += 1;
         let at = crate::win::clock();
         if let Some(l) = self.lines.front_mut().filter(|l| l.what == what) {
             l.at = at;
@@ -89,8 +103,14 @@ impl Sent {
             l.held = held;
             return;
         }
-        self.lines.push_front(Line { what, held, at, times: 1 });
+        self.lines.push_front(Line { id: self.count, what, held, at, times: 1 });
         self.lines.truncate(KEPT);
+    }
+    /// Is the site there? Written down when that changes
+    pub fn online(&mut self, yes: bool) {
+        if std::mem::replace(&mut self.online, yes) != yes {
+            self.write(if yes { What::Online } else { What::Offline }, Held::Nothing);
+        }
     }
     /// A game runs, or something was sent just now
     pub fn sending(&self) -> bool {
@@ -99,11 +119,10 @@ impl Sent {
     /// Nothing of this account is sent any more
     pub fn stop(&mut self) {
         let was = std::mem::take(self);
-        *self = Sent { lines: was.lines, names: was.names, achievements: was.achievements, friends: was.friends, ..Default::default() };
+        *self = Sent { count: was.count + 1, next: was.next, online: was.online, lines: was.lines, names: was.names, achievements: was.achievements, friends: was.friends, ..Default::default() };
     }
 
-    pub fn plays(&mut self, app: Option<u32>, progress: Option<(usize, usize)>) {
-        self.progress = progress;
+    pub fn plays(&mut self, app: Option<u32>) {
         if app == self.playing {
             return;
         }
@@ -117,7 +136,6 @@ impl Sent {
         let first = self.minutes.is_empty();
         let changed = l.games.iter().filter(|g| !first && self.minutes.get(&g.appid) != Some(&g.minutes)).map(|g| (g.appid, g.minutes)).collect();
         self.minutes = now;
-        self.totals = Some((l.games.len(), l.games.iter().map(|g| g.minutes).sum(), l.games.iter().map(|g| g.lately).sum()));
         self.add(What::Playtime(l.games.len(), changed), Held::Games(l.games.clone(), l.licences));
     }
     pub fn answered(&mut self, games: &[Achievements]) {
@@ -125,14 +143,16 @@ impl Sent {
             return; // nothing left this PC
         }
         let list: Vec<_> = games.iter().map(|a| (a.appid, a.unlocked.len(), a.total)).collect();
-        if let Some(g) = list.iter().find(|g| Some(g.0) == self.playing) {
-            self.progress = Some((g.1, g.2));
-        }
         self.add(What::Achievements(list), Held::Achievements(games.to_vec()));
     }
 
     pub fn named(&mut self, app: u32, name: &str) {
+        self.count += 1;
         self.names.insert(app, name.chars().filter(|c| !c.is_control()).take(120).collect());
+    }
+    pub fn goes_on(&mut self, app: u32, next: &str) {
+        self.count += 1;
+        self.next.insert(app, next.chars().filter(|c| !c.is_control()).take(120).collect());
     }
     pub fn knows(&self, app: u32) -> bool {
         self.names.contains_key(&app)
@@ -157,7 +177,10 @@ impl Sent {
             What::Sessions(1, a, secs, None) => format!("{} in {}", hours(secs / 60), self.name(*a)),
             What::Sessions(n, ..) => format!("{} play sessions", thousands(*n as u64)),
             What::Facts(n) => format!("Tags and reviews of {}", games(*n)),
+            What::Lists(n) => format!("What achievements ask for in {}", games(*n)),
             What::Friends(n) => format!("{} from friends' activity", if *n == 1 { "1 entry".into() } else { format!("{} entries", thousands(*n as u64)) }),
+            What::Online => "Connected to the site".into(),
+            What::Offline => "Connection lost".into(),
         }
     }
 }
@@ -190,8 +213,7 @@ mod tests {
         let mut l = Library { games: vec![game(620, 95), game(400, 90_000)], licences: 1 };
         s.library(&l);
         assert!(s.sending());
-        assert_eq!(s.totals, Some((2, 90_095, 10)));
-        s.plays(Some(620), Some((1, 2)));
+        s.plays(Some(620));
         l.games[0].minutes = 130;
         s.library(&l);
         s.named(620, "Portal 2\n");
@@ -199,8 +221,7 @@ mod tests {
         s.answered(&[a.clone()]);
         s.answered(&[a]);
         s.answered(&[]);
-        assert_eq!(s.progress, Some((2, 2)));
-        s.plays(None, None);
+        s.plays(None);
         let said: Vec<_> = s.lines.iter().map(|l| (s.say(&l.what), l.times)).collect();
         let want = [("You stopped playing Portal 2", 1), ("2 of 2 achievements in Portal 2", 2), ("2.2 h played in Portal 2", 1), ("You're playing Portal 2", 1), ("Playtime of 2 games", 1)];
         assert_eq!(said, want.map(|(t, n)| (t.to_string(), n)));
@@ -208,5 +229,8 @@ mod tests {
         s.stop();
         assert!(!s.sending());
         assert_eq!(s.lines.len(), 5);
+        s.online(true);
+        s.online(true);
+        assert_eq!((s.lines.len(), s.sending()), (6, false));
     }
 }

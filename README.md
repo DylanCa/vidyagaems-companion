@@ -10,7 +10,7 @@ A small Windows program for [Vidyagaems](https://vidyagaems.dylanca.dev). It rea
 ## Is it safe?
 
 - **Reads** only Steam's files and settings, and changes nothing in them.
-- **Sends** your PC's name, the game you play, your playtime, your play sessions, your achievements and Steam's tags and reviews of your games, only to the site, encrypted. Its window shows what is sent, as it's sent.
+- **Sends** your PC's name, the game you play, your playtime, your play sessions, your achievements and Steam's tags and reviews of your games, only to the site, encrypted. What Steam says about a game itself, such as its achievements' names, can help everyone there, never with your name. Its window shows what is sent, as it's sent.
 - **Measures** how long a game is in front, in the background, or left alone. Only those three totals are sent, never which other programs run.
 - **Friends' activity** from Steam is sent too, for your own Feed only.
 - **You choose:** each kind of data has its own switch in its settings.

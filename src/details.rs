@@ -1,4 +1,4 @@
-// The details of a line of "Sent to the site": what it held, in words. tray.rs draws them.
+// Rows of text for the window (tray.rs draws them), and those that say what a line of the log held.
 use crate::sent::{self, hours, thousands, Held, Line, Sent, What};
 use crate::steam::{self, Game, Steam};
 use crate::{library, win};
@@ -10,9 +10,28 @@ pub enum Row {
     Head(String),
     /// On the left, on the right, and under them (may be empty)
     Fact(String, String, String),
+    /// The same, and a click opens more. With a dot in front, or without
+    Link { dot: Option<Dot>, left: String, right: String, under: String, to: To },
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Dot {
+    Green,
+    Blue,
+    Accent,
+    Grey,
+    Red,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum To {
+    /// A line of the log, by its id
+    Line(u32),
+    /// The game, and when it began
+    Session(u32, u64),
+    /// It says all there is
+    Nowhere,
 }
 use Row::*;
-fn fact(left: impl Into<String>, right: impl Into<String>) -> Row {
+pub fn fact(left: impl Into<String>, right: impl Into<String>) -> Row {
     Fact(left.into(), right.into(), String::new())
 }
 /// Those that say something, with a dot between them
@@ -28,8 +47,26 @@ fn when(at: u64) -> String {
     format!("{day} {time}")
 }
 /// "3 min", or "40 s"
-fn long(seconds: u64) -> String {
+pub fn long(seconds: u64) -> String {
     if seconds < 60 { format!("{seconds} s") } else { hours(seconds / 60) }
+}
+
+/// The tab "Log"
+pub fn log(s: &Sent) -> Vec<Row> {
+    let row = |l: &Line| Link {
+        dot: Some(match l.what {
+            What::Playing(_) | What::Online => Dot::Green,
+            What::Stopped(_) => Dot::Grey,
+            What::Offline => Dot::Red,
+            What::Changed(_) | What::Achievements(_) | What::Friends(_) => Dot::Accent,
+            _ => Dot::Blue,
+        }),
+        left: if l.times > 1 { format!("{}  ×{}", s.say(&l.what), l.times) } else { s.say(&l.what) },
+        right: l.at.clone(),
+        under: String::new(),
+        to: if matches!(l.what, What::Online | What::Offline) { To::Nowhere } else { To::Line(l.id) },
+    };
+    s.lines.iter().map(row).collect()
 }
 
 pub fn rows(l: &Line, s: &Sent) -> Vec<Row> {
@@ -78,6 +115,10 @@ pub fn rows(l: &Line, s: &Sent) -> Vec<Row> {
                 if tags > 0 { format!("{tags} tag{}", if tags == 1 { "" } else { "s" }) } else { String::new() },
             ]))
         }).collect(),
+        (Held::Lists(all), _) => {
+            let what = Fact("Of each achievement".into(), String::new(), "Its name, what it asks for, if it's hidden, and its picture's name. Not if you have it".into());
+            [what].into_iter().chain(all.iter().map(|(a, n)| fact(s.name(*a), format!("{n} achievement{}", if *n == 1 { "" } else { "s" })))).collect()
+        }
         (Held::Friends(all), _) => all.iter().map(|e| {
             let (who, app) = (e[2].as_str().unwrap_or(""), e[3].as_u64().unwrap_or(0) as u32);
             let game = s.name(app);
@@ -111,6 +152,7 @@ pub fn learn(l: &Line) {
         (Held::Achievements(a), _) => a.iter().map(|a| a.appid).collect(),
         (Held::Sessions(p), _) => p.iter().map(|p| p.app).collect(),
         (Held::Facts(f), _) => of(f, 0),
+        (Held::Lists(l), _) => l.iter().map(|l| l.0).collect(),
         (Held::Friends(f), _) => of(f, 3),
         (_, What::Playing(a) | What::Stopped(a) | What::Changed(a)) => HashSet::from([*a]),
         _ => HashSet::new(),
@@ -159,7 +201,7 @@ mod tests {
             Head("All other games: 1".into()), is("App 400", "0 min", &format!("Last played {day}")),
             Head("Also sent".into()), is("Size of Steam's licence file", "1,234 bytes", "Another size means a game was added"),
         ]);
-        s.plays(Some(620), None);
+        s.plays(Some(620));
         assert_eq!(last(&s), [is("Game", "Portal 2", ""), is("Its number on Steam", "620", ""), is("Your Steam ID", "76561197960265729", "")]);
         s.achievements.insert((620, "A".into()), "First".into());
         s.answered(&[Achievements { appid: 620, total: 3, unlocked: vec!["B".into(), "A".into()], at: vec![0, 1_700_000_000] }]);
@@ -172,8 +214,8 @@ mod tests {
         s.friends.insert("7".into(), "Sam".into());
         s.add(What::Friends(2), Held::Friends(vec![json!([2, 1_700_000_000, "7", 620, "A"]), json!([9, 1_700_000_000, "8", 620, ""])]));
         assert_eq!(last(&s), [is("Sam", &day, "Unlocked First in Portal 2"), is("8", &day, "Wants Portal 2")]);
-        s.plays(None, None);
+        s.plays(None);
         assert_eq!(last(&s)[0], is("Playing now", "No game", "Before: Portal 2"));
-        assert!(!rows(&Line { what: What::Changed(620), held: Held::Nothing, at: String::new(), times: 1 }, &s).is_empty());
+        assert!(!rows(&Line { id: 0, what: What::Changed(620), held: Held::Nothing, at: String::new(), times: 1 }, &s).is_empty());
     }
 }

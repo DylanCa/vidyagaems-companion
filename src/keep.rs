@@ -1,5 +1,5 @@
 // What is kept on this PC, in %APPDATA%\Vidyagaems Helper: "look", the look of our window as the site sent it, "overlay", where the overlay was left and its settings, "keys", its shortcuts, "paused" and "no-updates", empty files, only while sending data or
-// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "no-recap", "opens", settings, and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
+// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "no-recap", "opens", settings, "me", the SteamID this PC is paired with, and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
 use crate::win;
 use std::path::PathBuf;
 
@@ -25,8 +25,19 @@ pub fn save(key: &str) {
 pub fn forget() {
     let _ = std::fs::remove_file(file());
     let _ = std::fs::remove_file(dir().join("look"));
+    let _ = std::fs::remove_file(dir().join("me"));
     crate::look::forget();
     send(true); // whoever pairs it next expects it to work
+}
+
+/// The SteamID this PC is paired with, so our window knows it without the site
+pub fn me() -> Option<String> {
+    std::fs::read_to_string(dir().join("me")).ok()
+}
+pub fn set_me(id: &str) {
+    if me().as_deref() != Some(id) {
+        let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(dir().join("me"), id));
+    }
 }
 
 /// The window's look, as the site sent it (look.rs)
