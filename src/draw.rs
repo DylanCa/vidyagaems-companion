@@ -1,6 +1,7 @@
-// Drawing with Windows itself (GDI): the window's look, and the icon with its dot.
+// Drawing with Windows itself (GDI): shapes, text, the site's fonts, and the icon with its dot. The window's colours: look.rs.
 use crate::win::wide;
 use std::ptr::{null, null_mut};
+use std::sync::Once;
 use windows_sys::Win32::Foundation::{COLORREF, RECT};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -11,7 +12,6 @@ const fn rgb(c: u32) -> COLORREF {
 }
 // The site's dark theme
 pub const BG: COLORREF = rgb(0x111315);
-pub const CARD: COLORREF = rgb(0x191c1f);
 pub const LINE: COLORREF = rgb(0x2a2f34);
 pub const TEXT: COLORREF = rgb(0xeceeef);
 pub const MUTED: COLORREF = rgb(0x9aa3aa);
@@ -19,7 +19,6 @@ pub const ACCENT: COLORREF = rgb(0xe7b84b);
 pub const GREEN: COLORREF = rgb(0x5cc978);
 pub const YELLOW: COLORREF = rgb(0xffe04a);
 pub const RED: COLORREF = rgb(0xe5534b);
-pub const BLUE: COLORREF = rgb(0x6fb1e0);
 
 pub fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
     RECT { left: x, top: y, right: x + w, bottom: y + h }
@@ -84,6 +83,139 @@ pub unsafe fn icon_rgb(dc: HDC, r: RECT, rgb: &[u8], side: i32) {
     SetStretchBltMode(dc, HALFTONE);
     SetBrushOrgEx(dc, 0, 0, null_mut());
     StretchDIBits(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, 0, 0, side, side, px.as_ptr().cast(), &head, DIB_RGB_COLORS, SRCCOPY);
+}
+
+/// Red, green, blue
+pub type Rgb = [u8; 3];
+pub fn colour(c: Rgb) -> COLORREF {
+    (c[2] as u32) << 16 | (c[1] as u32) << 8 | c[0] as u32
+}
+
+// ---------- the site's fonts, inside our .exe ----------
+type Font = (&'static str, [&'static [u8]; 2]);
+macro_rules! font {
+    ($name:literal, $file:literal) => {
+        ($name, [include_bytes!(concat!("../assets/fonts/", $file, "_400Regular.ttf")), include_bytes!(concat!("../assets/fonts/", $file, "_700Bold.ttf"))])
+    };
+}
+/// In the order of look.rs
+pub const FONTS: [Font; 5] = [font!("Inter", "Inter"), font!("Nunito", "Nunito"), font!("Vidyagaems Serif", "Serif"), font!("JetBrains Mono", "JetBrainsMono"), font!("Pixelify Sans", "PixelifySans")];
+
+/// One of FONTS. Windows has another for the letters it lacks. The caller deletes it
+pub unsafe fn font(which: usize, size: i32, bold: bool) -> HFONT {
+    static READY: [Once; FONTS.len()] = [const { Once::new() }; FONTS.len()];
+    let (name, files) = FONTS[which];
+    READY[which].call_once(|| {
+        for f in files {
+            let n = 0;
+            AddFontMemResourceEx(f.as_ptr().cast(), f.len() as u32, null_mut(), &n); // only for us, until we stop
+        }
+    });
+    CreateFontW(-size, 0, 0, 0, if bold { 700 } else { 400 }, 0, 0, 0, 0, 0, 0, CLEARTYPE_QUALITY as u32, 0, wide(name).as_ptr())
+}
+
+fn blend(p: &mut [u8; 4], colour: Rgb, a: f32) {
+    for (p, c) in p.iter_mut().zip([colour[2], colour[1], colour[0]]) {
+        *p = (*p as f32 + (c as f32 - *p as f32) * a + 0.5) as u8;
+    }
+}
+
+// ---------- a picture we draw in ourselves: smooth shapes over any background ----------
+pub struct Canvas {
+    pub dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut [u8; 4], // blue, green, red, nothing
+    pub w: i32,
+    pub h: i32,
+}
+/// How solid: at the top, and from three fifths of the way down
+#[derive(Clone, Copy)]
+pub struct Fill {
+    pub colour: Rgb,
+    pub top: f32,
+    pub low: f32,
+}
+impl Fill {
+    pub fn solid(colour: Rgb) -> Fill {
+        Fill { colour, top: 1.0, low: 1.0 }
+    }
+}
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            DeleteObject(self.bmp);
+            DeleteDC(self.dc);
+        }
+    }
+}
+impl Canvas {
+    pub fn new(w: i32, h: i32) -> Option<Canvas> {
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        unsafe {
+            let mut head: BITMAPINFO = std::mem::zeroed();
+            head.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..std::mem::zeroed() };
+            let mut bits = null_mut();
+            let dc = CreateCompatibleDC(null_mut());
+            let bmp = CreateDIBSection(dc, &head, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bmp.is_null() || bits.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            Some(Canvas { dc, bmp, old: SelectObject(dc, bmp), bits: bits.cast(), w, h })
+        }
+    }
+    /// A copy of a part of it
+    pub fn part(&self, r: RECT) -> Option<Canvas> {
+        let c = Canvas::new(r.right - r.left, r.bottom - r.top)?;
+        unsafe { BitBlt(c.dc, 0, 0, c.w, c.h, self.dc, r.left, r.top, SRCCOPY) };
+        Some(c)
+    }
+    pub fn px(&mut self) -> &mut [[u8; 4]] {
+        unsafe {
+            GdiFlush(); // what Windows drew is there
+            std::slice::from_raw_parts_mut(self.bits, (self.w * self.h) as usize)
+        }
+    }
+    /// A filled shape with round corners
+    pub fn round(&mut self, r: RECT, radius: f32, fill: Fill) {
+        let high = (r.bottom - r.top) as f32 * 0.6;
+        self.shape(r, radius, fill.colour, |far, down| (0.5 - far).clamp(0.0, 1.0) * (fill.top + (fill.low - fill.top) * (down / high).min(1.0)));
+    }
+    /// A line of `wide` just inside its edge
+    pub fn ring(&mut self, r: RECT, radius: f32, wide: f32, colour: Rgb, solid: f32) {
+        self.shape(r, radius, colour, |far, _| ((0.5 - far).clamp(0.0, 1.0) - (0.5 - far - wide).clamp(0.0, 1.0)) * solid);
+    }
+    /// An × in the middle, `reach` from its centre to each end
+    pub fn cross(&mut self, reach: f32, wide: f32, colour: Rgb) {
+        let (w, h) = (self.w, self.h);
+        for (i, p) in self.px().iter_mut().enumerate() {
+            let (x, y) = ((i as i32 % w) as f32 + 0.5 - w as f32 / 2.0, (i as i32 / w) as f32 + 0.5 - h as f32 / 2.0);
+            let far = ((x - y).abs().min((x + y).abs()) * std::f32::consts::FRAC_1_SQRT_2 - wide / 2.0).max(x.abs().max(y.abs()) - reach);
+            blend(p, colour, (0.5 - far).clamp(0.0, 1.0));
+        }
+    }
+    /// `solid`: from how far outside the shape a dot is (inside: below 0), and how far down
+    fn shape(&mut self, r: RECT, radius: f32, colour: Rgb, solid: impl Fn(f32, f32) -> f32) {
+        let (w, h) = (self.w, self.h);
+        let half = [(r.right - r.left) as f32 / 2.0, (r.bottom - r.top) as f32 / 2.0];
+        let radius = radius.min(half[0]).min(half[1]).max(0.0);
+        let px = self.px();
+        for y in r.top.max(0)..r.bottom.min(h) {
+            for x in r.left.max(0)..r.right.min(w) {
+                let at = [(x - r.left) as f32 + 0.5, (y - r.top) as f32 + 0.5];
+                let q = [0, 1].map(|i| (at[i] - half[i]).abs() - half[i] + radius);
+                let far = q[0].max(q[1]).min(0.0) + q[0].max(0.0).hypot(q[1].max(0.0)) - radius;
+                let a = solid(far, at[1]);
+                if a > 0.0 {
+                    blend(&mut px[(y * w + x) as usize], colour, a);
+                }
+            }
+        }
+    }
 }
 
 /// Our icon (assets/icon.ico) with a dot in its corner. The caller destroys it

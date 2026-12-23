@@ -10,6 +10,7 @@ mod draw;
 mod keep;
 mod keys;
 mod link;
+mod look;
 mod overlay;
 mod sent;
 mod steam;
@@ -39,7 +40,9 @@ fn main() {
     }
     let (asks, asked) = std::sync::mpsc::channel();
     let (check, checks) = std::sync::mpsc::channel();
+    look::start();
     let hwnd = tray::start(asks, check);
+    look::owner(hwnd);
     overlay::start(hwnd);
     std::thread::spawn(move || link::run(asked, |s| tray::show(hwnd, s)));
     std::thread::spawn(move || update::run(hwnd, updated, checks));

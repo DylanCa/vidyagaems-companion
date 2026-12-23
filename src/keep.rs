@@ -1,4 +1,4 @@
-// What is kept on this PC, in %APPDATA%\Vidyagaems Helper: "overlay", where the overlay was left and its settings, "keys", its shortcuts, "paused" and "no-updates", empty files, only while sending data or
+// What is kept on this PC, in %APPDATA%\Vidyagaems Helper: "look", the look of our window as the site sent it, "overlay", where the overlay was left and its settings, "keys", its shortcuts, "paused" and "no-updates", empty files, only while sending data or
 // updating is off, and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
 use crate::win;
 use std::path::PathBuf;
@@ -24,7 +24,17 @@ pub fn save(key: &str) {
 
 pub fn forget() {
     let _ = std::fs::remove_file(file());
+    let _ = std::fs::remove_file(dir().join("look"));
+    crate::look::forget();
     send(true); // whoever pairs it next expects it to work
+}
+
+/// The window's look, as the site sent it (look.rs)
+pub fn look() -> Option<String> {
+    std::fs::read_to_string(dir().join("look")).ok()
+}
+pub fn set_look(m: &str) {
+    let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(dir().join("look"), m));
 }
 
 /// The setting "Send data"
