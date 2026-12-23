@@ -1,5 +1,5 @@
 // What is kept on this PC, in %APPDATA%\Vidyagaems Helper: "look", the look of our window as the site sent it, "overlay", where the overlay was left and its settings, "keys", its shortcuts, "paused" and "no-updates", empty files, only while sending data or
-// updating is off, "times", how long you were in each game (sessions.rs), "friends", "no-recap", "opens", settings, and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
+// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "no-recap", "opens", settings, and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
 use crate::win;
 use std::path::PathBuf;
 
@@ -44,17 +44,40 @@ pub fn sends() -> bool {
 pub fn send(on: bool) {
     turn("paused", on);
 }
-/// Since when it's off
-pub fn paused_at() -> Option<u64> {
-    let at = std::fs::metadata(dir().join("paused")).and_then(|m| m.modified()).ok()?;
-    Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
+/// The kinds of data, each with a switch of its own. "Send data" is the one for all of them
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Game,
+    Playtime,
+    Unlocks,
+    Sessions,
+    /// How long the game was in front, in a session
+    Times,
+    Facts,
+    /// Friends' activity
+    Friends,
 }
-/// The setting "Send friends' activity": off until it's turned on
-pub fn friends() -> bool {
-    dir().join("friends").exists()
+/// And the file that's there while it's off
+pub const KINDS: [(Kind, &str); 7] = [
+    (Kind::Game, "no-game"),
+    (Kind::Playtime, "no-playtime"),
+    (Kind::Unlocks, "no-unlocks"),
+    (Kind::Sessions, "no-sessions"),
+    (Kind::Times, "no-times"),
+    (Kind::Facts, "no-facts"),
+    (Kind::Friends, "no-friends"),
+];
+/// Is this kind on? It's only sent when "Send data" is on too
+pub fn kind(k: Kind) -> bool {
+    !dir().join(KINDS[k as usize].1).exists()
 }
-pub fn set_friends(on: bool) {
-    turn("friends", !on);
+pub fn set_kind(k: Kind, on: bool) {
+    turn(KINDS[k as usize].1, on);
+}
+/// Are play sessions kept from the site, and since when
+pub fn sessions_off() -> Option<u64> {
+    let at = |file: &str| std::fs::metadata(dir().join(file)).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs());
+    [at("paused"), at("no-sessions")].into_iter().flatten().min()
 }
 /// The setting "Recap when a game closes"
 pub fn recaps() -> bool {
@@ -71,10 +94,10 @@ pub enum Opens {
     Overlay,
     Browser,
 }
-pub const OPENS: [(Opens, &str); 3] = [(Opens::Nothing, "Do nothing"), (Opens::Overlay, "Show the overlay"), (Opens::Browser, "Open its guide in the browser")];
+pub const OPENS: [(Opens, &str); 3] = [(Opens::Nothing, "Nothing"), (Opens::Overlay, "Show overlay"), (Opens::Browser, "Open guide")];
 pub fn opens() -> Opens {
     let kept = std::fs::read_to_string(dir().join("opens")).ok().and_then(|n| n.trim().parse::<usize>().ok());
-    kept.and_then(|n| OPENS.get(n)).map_or(Opens::Nothing, |o| o.0)
+    kept.and_then(|n| OPENS.get(n)).map_or(Opens::Overlay, |o| o.0)
 }
 pub fn set_opens(what: Opens) {
     let n = OPENS.iter().position(|o| o.0 == what).unwrap_or(0);
@@ -151,6 +174,11 @@ pub fn set_keys(k: [u16; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn has_a_file_for_each_kind() {
+        assert!(KINDS.iter().enumerate().all(|(i, k)| k.0 as usize == i));
+    }
 
     #[test]
     fn reads_the_shortcuts() {

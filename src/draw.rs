@@ -59,6 +59,14 @@ pub unsafe fn text(dc: HDC, font: HFONT, colour: COLORREF, mut r: RECT, how: DRA
     SelectObject(dc, old);
 }
 
+/// How wide one line of text is
+pub unsafe fn width(dc: HDC, font: HFONT, s: &str) -> i32 {
+    let (old, mut r) = (SelectObject(dc, font), rect(0, 0, 0, 0));
+    DrawTextW(dc, wide(s).as_ptr(), -1, &mut r, DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX);
+    SelectObject(dc, old);
+    r.right
+}
+
 /// Text over at most `most` lines, from the top of `r`. How high it is
 pub unsafe fn lines(dc: HDC, font: HFONT, colour: COLORREF, r: RECT, most: i32, s: &str) -> i32 {
     let (s, how) = (wide(s), DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -195,6 +203,28 @@ impl Canvas {
         for (i, p) in self.px().iter_mut().enumerate() {
             let (x, y) = ((i as i32 % w) as f32 + 0.5 - w as f32 / 2.0, (i as i32 / w) as f32 + 0.5 - h as f32 / 2.0);
             let far = ((x - y).abs().min((x + y).abs()) * std::f32::consts::FRAC_1_SQRT_2 - wide / 2.0).max(x.abs().max(y.abs()) - reach);
+            blend(p, colour, (0.5 - far).clamp(0.0, 1.0));
+        }
+    }
+    /// ‹ or the like: its point `reach` from `at`, towards `to`
+    pub fn arrow(&mut self, at: [f32; 2], reach: f32, wide: f32, to: [f32; 2], colour: Rgb) {
+        let w = self.w;
+        for (i, p) in self.px().iter_mut().enumerate() {
+            let (x, y) = ((i as i32 % w) as f32 + 0.5 - at[0], (i as i32 / w) as f32 + 0.5 - at[1]);
+            let (along, across) = (x * to[0] + y * to[1], (x * to[1] - y * to[0]).abs());
+            // Two lines at 45 degrees that meet in the point
+            let far = ((along + across - reach / 2.0).abs() * std::f32::consts::FRAC_1_SQRT_2 - wide / 2.0).max(across - reach);
+            blend(p, colour, (0.5 - far).clamp(0.0, 1.0));
+        }
+    }
+    /// A gear in the middle, `reach` from its centre to the end of its teeth
+    pub fn gear(&mut self, reach: f32, colour: Rgb) {
+        let (w, h) = (self.w, self.h);
+        for (i, p) in self.px().iter_mut().enumerate() {
+            let (x, y) = ((i as i32 % w) as f32 + 0.5 - w as f32 / 2.0, (i as i32 / w) as f32 + 0.5 - h as f32 / 2.0);
+            let tooth = ((y.atan2(x) * 8.0).cos() * 3.0).clamp(-1.0, 1.0) * 0.12;
+            let from = x.hypot(y);
+            let far = (from - reach * (0.88 + tooth)).max(reach * 0.36 - from); // with a hole
             blend(p, colour, (0.5 - far).clamp(0.0, 1.0));
         }
     }

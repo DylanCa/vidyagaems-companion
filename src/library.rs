@@ -1,7 +1,7 @@
 // What Steam's own library knows, for the paired account only:
 //   facts     appcache\appinfo\*.vdf: a game's tags, release date, reviews, controller and Steam Deck support
 //   friends   userdata\<account>\config\librarycache\<app>.json: the activity Steam showed on a game's page in its library.
-//             Friends' unlocks, first times, wishlists and reviews, only when "Send friends' activity" is on (off by default)
+//             Friends' unlocks, first times, wishlists and reviews, unless that's switched off
 use crate::vdf::{self, Node};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -14,16 +14,24 @@ const HEAD: usize = 44;
 const ENTRY: usize = 80;
 const HASH: usize = 20;
 
+/// What these games are called
+pub fn names(root: &Path, apps: &HashSet<u32>) -> Vec<(u32, String)> {
+    read(root, apps, |app, c| Some((app, c.get("name")?.str()?.to_string())))
+}
 /// The facts of these games, as they're sent: [app, released, first released, % of good reviews, Steam's review score,
 /// controller (0 no, 1 partly, 2 fully), Steam Deck (0 unknown, 1 no, 2 playable, 3 verified), SteamOS, [tags]]
 pub fn facts(root: &Path, apps: &HashSet<u32>) -> Vec<Value> {
+    read(root, apps, fact)
+}
+/// `take`: what is wanted of a game, from what Steam says about it
+fn read<T>(root: &Path, apps: &HashSet<u32>, take: fn(u32, &Node) -> Option<T>) -> Vec<T> {
     let files = std::fs::read_dir(root.join("appcache").join("appinfo")).into_iter().flatten().flatten();
-    files.filter_map(|f| std::fs::read(f.path()).ok()).flat_map(|b| in_file(&b, apps).unwrap_or_default()).collect()
+    files.filter_map(|f| std::fs::read(f.path()).ok()).flat_map(|b| in_file(&b, apps, take).unwrap_or_default()).collect()
 }
 
 /// 44 bytes: what it is, …, how many games (16), where the keys begin (20), how many (24), how long they are (28).
 /// Then 80 for each game: its number, where it begins, how long it is, … Then the keys, then the games
-fn in_file(b: &[u8], apps: &HashSet<u32>) -> Option<Vec<Value>> {
+fn in_file<T>(b: &[u8], apps: &HashSet<u32>, take: fn(u32, &Node) -> Option<T>) -> Option<Vec<T>> {
     let n = |at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
     if n(0)? != MAGIC {
         return None; // another version of Steam writes it another way: no facts, rather than wrong ones
@@ -41,7 +49,7 @@ fn in_file(b: &[u8], apps: &HashSet<u32>) -> Option<Vec<Value>> {
     Some(mine.into_iter().filter_map(|e| {
         let from = games + n(e + 4)? as usize;
         let tree = vdf::parse_keyed(b.get(from + HASH..from + n(e + 8)? as usize)?, &keys)?;
-        fact(n(e)?, tree.at(&["appinfo", "common"]).or(tree.get("common"))?)
+        take(n(e)?, tree.at(&["appinfo", "common"]).or(tree.get("common"))?)
     }).collect())
 }
 
@@ -193,11 +201,11 @@ mod tests {
             b[at..at + 4].copy_from_slice(&v.to_le_bytes());
         }
         let b = [b, text, game].concat();
-        assert_eq!(in_file(&b, &HashSet::from([620, 400])), Some(vec![json!([620, 1_584_676_800, 0, 91, 0, 1, 3, 0, [19, 21]])]));
-        assert_eq!(in_file(&b, &HashSet::from([70])), Some(vec![]));
-        assert_eq!(in_file(b"another", &HashSet::from([620])), None);
+        assert_eq!(in_file(&b, &HashSet::from([620, 400]), fact), Some(vec![json!([620, 1_584_676_800, 0, 91, 0, 1, 3, 0, [19, 21]])]));
+        assert_eq!(in_file(&b, &HashSet::from([70]), fact), Some(vec![]));
+        assert_eq!(in_file(b"another", &HashSet::from([620]), fact), None);
         for n in 0..b.len() {
-            in_file(&b[..n], &HashSet::from([620])); // cut short: never a crash
+            in_file(&b[..n], &HashSet::from([620]), fact); // cut short: never a crash
         }
     }
 
