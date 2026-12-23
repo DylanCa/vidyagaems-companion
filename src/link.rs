@@ -267,6 +267,9 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
                 (playtime, friends) = (Playtime::open(&m["have"]), Activity::open(&m["have"]));
                 sent::with(|s| s.online(true));
                 fresh = true;
+                if keep::set_languages(m["languages"] == true) {
+                    tray::speak(look::window());
+                }
                 overlay::connected(true);
             }
             Some("have") if mine.is_some() => {

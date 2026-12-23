@@ -90,6 +90,10 @@ pub fn find(id: usize) -> Option<&'static Row> {
     static ALL: [Row; ROWS.len()] = ROWS;
     ALL.iter().find(|r| r.id == id)
 }
+/// Is it there at all?
+pub fn shown(id: usize) -> bool {
+    id != LISTS || keep::languages()
+}
 /// Does it do something now? Straight on the game, clicks always go through
 pub fn works(id: usize, paired: bool) -> bool {
     match id {

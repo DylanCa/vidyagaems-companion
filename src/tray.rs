@@ -195,7 +195,7 @@ pub fn unpairing() -> bool {
 /// The tab, and its rows
 fn tab() -> (usize, Vec<&'static settings::Row>) {
     let on = TAB_ON.get().unwrap_or(0);
-    (on, ROWS.iter().filter_map(|r| settings::find(r.id)).filter(|r| r.tab == on).collect())
+    (on, ROWS.iter().filter_map(|r| settings::find(r.id)).filter(|r| r.tab == on && settings::shown(r.id)).collect())
 }
 
 /// The rows of the tab, and where each begins. Then where the last one ends
@@ -433,6 +433,14 @@ unsafe fn show_recap(hwnd: HWND, app: u32, start: u64) {
         PASSING.set(Some(Instant::now()));
         SetTimer(hwnd, 1, 500, None);
     }
+}
+
+/// From any thread: perhaps in another language now
+pub fn speak(hwnd: isize) {
+    lang::start();
+    mine::with(|m| m.count += 1); // the lists are written again
+    changed(hwnd);
+    unsafe { PostMessageW(hwnd as HWND, overlay::CHANGED, 0, 0) };
 }
 
 /// From the updates' thread: its button says something else
@@ -916,11 +924,7 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
         }
         _ if (LANGUAGES..LANGUAGES + keep::LANGUAGES.len()).contains(&id) => {
             keep::set_lang(keep::LANGUAGES[id - LANGUAGES].0);
-            lang::start();
-            mine::with(|m| m.count += 1); // the lists are written again
-            tray(hwnd, NIM_MODIFY);
-            overlay::update();
-            update(hwnd);
+            speak(hwnd as isize);
         }
         OPENS.. => {
             keep::set_opens(keep::OPENS.get(id - OPENS).map_or(keep::Opens::Nothing, |o| o.0));

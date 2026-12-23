@@ -34,9 +34,9 @@ static NOW: AtomicUsize = AtomicUsize::new(0);
 fn now() -> &'static Lang {
     &all()[NOW.load(Relaxed)]
 }
-/// The one picked in Settings, else Windows' own, else English
+/// English until the site says that others are open. Then the one picked in Settings, else Windows' own, else English
 pub fn start() {
-    let picked = keep::lang().unwrap_or_else(win::lang);
+    let picked = if keep::languages() { keep::lang().unwrap_or_else(win::lang) } else { String::new() };
     NOW.store(LANGS.iter().position(|l| l.0 == picked).unwrap_or(0), Relaxed);
 }
 

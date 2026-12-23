@@ -1,5 +1,5 @@
 // What is kept on this PC, in %APPDATA%\Vidyagaems Helper: "look", the look of our window as the site sent it, "overlay", where the overlay was left and its settings, "keys", its shortcuts, "paused" and "no-updates", empty files, only while sending data or
-// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "no-recap", "opens", "language", settings, "me", the SteamID this PC is paired with, "sent-…", what the site already has (news.rs), and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
+// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "no-recap", "opens", "language", settings, "languages", empty, while the site lets it speak another language than English, "me", the SteamID this PC is paired with, "sent-…", what the site already has (news.rs), and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
 use crate::lang::LANGS;
 use crate::win;
 use std::path::PathBuf;
@@ -27,6 +27,7 @@ pub fn forget() {
     let _ = std::fs::remove_file(file());
     let _ = std::fs::remove_file(dir().join("look"));
     let _ = std::fs::remove_file(dir().join("me"));
+    set_languages(false);
     for what in ["sent-games", "sent-friends"] {
         let _ = std::fs::remove_file(dir().join(what));
     }
@@ -129,6 +130,19 @@ pub const LANGUAGES: [(&str, &str); LANGS.len() + 1] = {
     }
     out
 };
+/// May it be in another language than English? The site says so
+pub fn languages() -> bool {
+    dir().join("languages").exists()
+}
+/// True: that changed
+pub fn set_languages(on: bool) -> bool {
+    let changed = languages() != on;
+    if changed {
+        turn("languages", !on); // a file that's there while it's on
+        crate::lang::start();
+    }
+    changed
+}
 pub fn lang() -> Option<String> {
     std::fs::read_to_string(dir().join("language")).ok().filter(|l| LANGS.iter().any(|o| o.0 == l))
 }
