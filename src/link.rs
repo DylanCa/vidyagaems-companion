@@ -93,7 +93,7 @@ enum End {
 }
 
 pub fn site() -> String {
-    std::env::var("VG_SITE").unwrap_or_else(|_| "https://vidyagaems.dylanca.dev".into())
+    std::env::var("VG_SITE").unwrap_or_else(|_| "https://vidyagaems.app".into())
 }
 
 pub fn run(asks: Receiver<Ask>, show: impl Fn(Status)) {
