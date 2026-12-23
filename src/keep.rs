@@ -1,6 +1,5 @@
-// What is kept on this PC, in %APPDATA%\Vidyagaems Helper: "paused", an empty file, only while sending data is off, and "key",
-// the key the site gave us. Windows encrypts it for this
-// Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
+// What is kept on this PC, in %APPDATA%\Vidyagaems Helper: "paused" and "no-updates", empty files, only while sending data or
+// updating is off, and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
 use crate::win;
 use std::path::PathBuf;
 
@@ -33,6 +32,16 @@ pub fn sends() -> bool {
     !dir().join("paused").exists()
 }
 pub fn send(on: bool) {
-    let paused = dir().join("paused");
-    let _ = if on { std::fs::remove_file(paused) } else { std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(paused, "")) };
+    turn("paused", on);
+}
+/// The setting "Update by itself"
+pub fn updates() -> bool {
+    !dir().join("no-updates").exists()
+}
+pub fn update(on: bool) {
+    turn("no-updates", on);
+}
+fn turn(off: &str, on: bool) {
+    let off = dir().join(off);
+    let _ = if on { std::fs::remove_file(off) } else { std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(off, "")) };
 }

@@ -1,8 +1,9 @@
-// The few things asked of Windows itself: the registry, encrypting the key, starting with Windows.
+// The few things asked of Windows itself: the registry, encrypting the key, starting with Windows, downloading an update.
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, STILL_ACTIVE};
 use windows_sys::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
+use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
@@ -112,4 +113,44 @@ pub fn protect(data: &[u8]) -> Option<Vec<u8>> {
 }
 pub fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
     crypt(data, |from, to| unsafe { CryptUnprotectData(from, null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, to) })
+}
+
+// ---------- a file from github.com ----------
+struct Http(*mut std::ffi::c_void);
+impl Drop for Http {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { WinHttpCloseHandle(self.0) };
+        }
+    }
+}
+
+/// None: it isn't there, it's bigger than `max`, or GitHub can't be reached
+pub fn download(path: &str, max: usize) -> Option<Vec<u8>> {
+    let some = |h: *mut std::ffi::c_void| (!h.is_null()).then_some(Http(h));
+    unsafe {
+        let web = some(WinHttpOpen(wide(NAME).as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0))?;
+        WinHttpSetTimeouts(web.0, 5000, 5000, 10000, 10000);
+        let site = some(WinHttpConnect(web.0, wide("github.com").as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0))?;
+        let ask = some(WinHttpOpenRequest(site.0, wide("GET").as_ptr(), wide(path).as_ptr(), null(), null(), null(), WINHTTP_FLAG_SECURE))?;
+        if WinHttpSendRequest(ask.0, null(), 0, null(), 0, 0, 0) == 0 || WinHttpReceiveResponse(ask.0, null_mut()) == 0 {
+            return None;
+        }
+        let (mut status, mut size) = (0u32, 4u32);
+        WinHttpQueryHeaders(ask.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, null(), (&raw mut status).cast(), &mut size, null_mut());
+        if status != 200 {
+            return None;
+        }
+        let (mut out, mut part) = (Vec::new(), vec![0u8; 65536]);
+        loop {
+            let mut n = 0;
+            if WinHttpReadData(ask.0, part.as_mut_ptr().cast(), part.len() as u32, &mut n) == 0 || out.len() + n as usize > max {
+                return None;
+            }
+            if n == 0 {
+                return Some(out);
+            }
+            out.extend(&part[..n as usize]);
+        }
+    }
 }

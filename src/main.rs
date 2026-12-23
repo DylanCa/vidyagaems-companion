@@ -1,6 +1,8 @@
 // The Vidyagaems helper: reads Steam's files on this PC (steam.rs) and tells the site what they say (link.rs), from an icon
-// beside the clock (tray.rs). It reads no other files, writes none but its key (keep.rs), and needs no administrator.
-//   --quiet   started with Windows: no window when this PC isn't paired
+// beside the clock (tray.rs). It reads no other files, writes none but its key and
+// settings (keep.rs) and its own updates (update.rs), and needs no administrator.
+//   --quiet    started with Windows: no window when this PC isn't paired
+//   --updated  an update just started it
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod draw;
@@ -9,6 +11,7 @@ mod link;
 mod sent;
 mod steam;
 mod tray;
+mod update;
 mod vdf;
 mod win;
 
@@ -18,7 +21,8 @@ use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
 
 fn main() {
-    let quiet = std::env::args().any(|a| a == "--quiet");
+    let has = |arg: &str| std::env::args().any(|a| a == arg);
+    let (quiet, updated) = (has("--quiet"), has("--updated"));
     unsafe {
         // Only once: a second start shows the first one's window
         CreateMutexW(null(), 0, win::wide("VidyagaemsHelperRuns").as_ptr());
@@ -27,10 +31,14 @@ fn main() {
             return;
         }
     }
+    if !quiet && !updated && update::first() {
+        return;
+    }
     let (asks, asked) = std::sync::mpsc::channel();
     let hwnd = tray::start(asks);
     std::thread::spawn(move || link::run(asked, |s| tray::show(hwnd, s)));
-    if !quiet && keep::key().is_none() {
+    std::thread::spawn(move || update::run(hwnd, updated));
+    if !quiet && (updated || keep::key().is_none()) {
         unsafe { PostMessageW(hwnd as _, tray::SHOW, 0, 0) };
     }
     tray::wait(hwnd);

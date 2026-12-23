@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const CLASS: &str = "VidyagaemsHelper";
-const TITLE: &str = "Vidyagaems Helper";
+const TITLE: &str = concat!("Vidyagaems Helper ", env!("CARGO_PKG_VERSION"));
 const SOURCE: &str = "https://github.com/DylanCa/vidyagaems-companion";
 const ICON: u32 = WM_APP; // the mouse on our icon
 const STATUS: u32 = WM_APP + 1; // another status
@@ -42,6 +42,7 @@ const QUIT: usize = 16;
 const COPY: usize = 17;
 const SETTINGS: usize = 18;
 const SENDS: usize = 19;
+const UPDATES: usize = 20;
 
 /// The window, before the screen's scale
 const WIDTH: i32 = 400;
@@ -75,7 +76,7 @@ const BUTTONS: [(usize, &str, bool, [i32; 4]); 6] = [
     (COPY, "Copy the code", true, [210, 146, 130, 32]),
     (SENDS, "Send data", false, [16, 432, 368, 34]),
     (STARTS, "Start with Windows", false, [16, 470, 368, 34]),
-    (SETTINGS, "Settings on the site", false, [16, 518, 178, 32]),
+    (SETTINGS, "Manage PCs on the site", false, [16, 518, 178, 32]),
     (RAW, "See everything it can send", false, [206, 518, 178, 32]),
 ];
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
@@ -171,6 +172,15 @@ pub fn wait(hwnd: isize) {
 pub fn show(hwnd: isize, status: Status) {
     *NOW.lock().unwrap_or_else(|e| e.into_inner()) = status;
     unsafe { PostMessageW(hwnd as HWND, STATUS, 0, 0) };
+}
+
+/// From the updates' thread
+pub fn quit(hwnd: isize) {
+    unsafe { PostMessageW(hwnd as HWND, WM_COMMAND, QUIT, 0) };
+}
+
+pub fn visible(hwnd: isize) -> bool {
+    unsafe { IsWindowVisible(hwnd as HWND) != 0 }
 }
 
 fn line() -> &'static str {
@@ -380,6 +390,7 @@ unsafe fn menu(hwnd: HWND) {
         add(tick(keep::sends()), SENDS, "Send data");
     }
     add(tick(win::starts_with_windows()), STARTS, "Start with Windows");
+    add(tick(keep::updates()), UPDATES, "Update by itself");
     if paired {
         add(MF_STRING, UNPAIR, "Unpair this PC");
     }
@@ -424,6 +435,7 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             keep::send(!keep::sends()); // link.rs sees it within two seconds
             update(hwnd);
         }
+        UPDATES => keep::update(!keep::updates()),
         QUIT => {
             DestroyWindow(hwnd);
         }
