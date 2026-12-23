@@ -12,7 +12,7 @@ A small Windows program for [Vidyagaems](https://vidyagaems.dylanca.dev). It rea
 - **Reads** only Steam's files and settings, and changes nothing in them.
 - **Sends** your PC's name, the game you play, your playtime and your achievements, only to the site, encrypted. Its window shows what is sent, as it's sent.
 - **Never** touches your password, messages or friends, and never downloads anything.
-- **The site can only** turn sending and starting with Windows on or off.
+- **The site can't** change its settings or anything else on your PC.
 
 All it reads is in [`src/steam.rs`](src/steam.rs), all it sends is in [`src/link.rs`](src/link.rs).
 

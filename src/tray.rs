@@ -75,7 +75,7 @@ const BUTTONS: [(usize, &str, bool, [i32; 4]); 6] = [
     (COPY, "Copy the code", true, [210, 146, 130, 32]),
     (SENDS, "Send data", false, [16, 432, 368, 34]),
     (STARTS, "Start with Windows", false, [16, 470, 368, 34]),
-    (SETTINGS, "Settings on the site", false, [16, 518, 178, 32]),
+    (SETTINGS, "Manage PCs on the site", false, [16, 518, 178, 32]),
     (RAW, "See everything it can send", false, [206, 518, 178, 32]),
 ];
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
