@@ -6,6 +6,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod chime;
+mod details;
 mod draw;
 mod keep;
 mod keys;
@@ -15,6 +16,7 @@ mod look;
 mod overlay;
 mod sent;
 mod sessions;
+mod settings;
 mod steam;
 mod tray;
 mod update;

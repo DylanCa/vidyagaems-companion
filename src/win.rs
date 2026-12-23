@@ -3,13 +3,13 @@ use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, FILETIME, STILL_ACTIVE, SYSTEMTIME};
-use windows_sys::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
+use windows_sys::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS};
 use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-use windows_sys::Win32::System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime};
+use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime, TzSpecificLocalTimeToSystemTime};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::Input::XboxController::XInputGetState;
 use windows_sys::Win32::UI::Input::{GetRawInputDeviceInfoW, GetRawInputDeviceList, RAWINPUTDEVICELIST, RIDI_DEVICEINFO, RIDI_DEVICENAME, RID_DEVICE_INFO, RIM_TYPEHID};
@@ -22,10 +22,30 @@ pub fn wide(s: &str) -> Vec<u16> {
 
 /// The time now, as this PC writes it
 pub fn clock() -> String {
+    written(null())
+}
+fn written(t: *const SYSTEMTIME) -> String {
     let mut buf = [0u16; 40];
-    let n = unsafe { GetTimeFormatEx(null(), TIME_NOSECONDS, null(), null(), buf.as_mut_ptr(), buf.len() as i32) };
+    let n = unsafe { GetTimeFormatEx(null(), TIME_NOSECONDS, t, null(), buf.as_mut_ptr(), buf.len() as i32) };
     String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize])
 }
+
+/// The date and the time of a unix time, as this PC writes them
+pub fn date(at: u64) -> (String, String) {
+    let t = (at + FROM_1601) * 10_000_000;
+    let t = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
+    let mut buf = [0u16; 40];
+    unsafe {
+        let (mut utc, mut local): (SYSTEMTIME, SYSTEMTIME) = std::mem::zeroed();
+        if FileTimeToSystemTime(&t, &mut utc) == 0 || SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) == 0 {
+            return Default::default();
+        }
+        let n = GetDateFormatEx(null(), DATE_SHORTDATE, &local, null(), buf.as_mut_ptr(), buf.len() as i32, null());
+        (String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize]), written(&local))
+    }
+}
+/// Windows counts from 1601: this many seconds before unix time
+const FROM_1601: u64 = 11_644_473_600;
 
 /// Unix time
 pub fn now() -> u64 {
@@ -43,7 +63,7 @@ pub fn unix(at: &str) -> Option<u64> {
             return None;
         }
         // From 1601, in tenths of a microsecond
-        (((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) / 10_000_000).checked_sub(11_644_473_600)
+        (((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) / 10_000_000).checked_sub(FROM_1601)
     }
 }
 

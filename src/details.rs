@@ -1,0 +1,179 @@
+// The details of a line of "Sent to the site": what it held, in words. tray.rs draws them.
+use crate::sent::{self, hours, thousands, Held, Line, Sent, What};
+use crate::steam::{self, Game, Steam};
+use crate::{library, win};
+use serde_json::Value;
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Row {
+    Head(String),
+    /// On the left, on the right, and under them (may be empty)
+    Fact(String, String, String),
+}
+use Row::*;
+fn fact(left: impl Into<String>, right: impl Into<String>) -> Row {
+    Fact(left.into(), right.into(), String::new())
+}
+/// Those that say something, with a dot between them
+fn join(parts: impl IntoIterator<Item = String>) -> String {
+    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+/// Unix time; 0: not known
+fn day(at: u64) -> String {
+    if at == 0 { String::new() } else { win::date(at).0 }
+}
+fn when(at: u64) -> String {
+    let (day, time) = win::date(at);
+    format!("{day} {time}")
+}
+/// "3 min", or "40 s"
+fn long(seconds: u64) -> String {
+    if seconds < 60 { format!("{seconds} s") } else { hours(seconds / 60) }
+}
+
+pub fn rows(l: &Line, s: &Sent) -> Vec<Row> {
+    let me = s.me.iter().map(|m| fact("Your Steam ID", m.clone()));
+    let game = |a: u32| [fact("Game", s.name(a)), fact("Its number on Steam", a.to_string())];
+    match (&l.held, &l.what) {
+        (Held::Games(all, licences), what) => {
+            let changed: HashSet<u32> = if let What::Playtime(_, c) = what { c.iter().map(|c| c.0).collect() } else { HashSet::new() };
+            let mut all: Vec<&Game> = all.iter().collect();
+            all.sort_by_key(|g| std::cmp::Reverse(g.last));
+            let (new, old): (Vec<&Game>, Vec<_>) = all.into_iter().partition(|g| changed.contains(&g.appid));
+            let mut out = Vec::new();
+            for (title, some) in [("Changed since the last time", &new), (if new.is_empty() { "All games" } else { "All other games" }, &old)] {
+                if !some.is_empty() {
+                    out.push(Head(format!("{title}: {}", thousands(some.len() as u64))));
+                }
+                out.extend(some.iter().map(|g| {
+                    let lately = if g.lately > 0 { format!("{} in the last 2 weeks", hours(g.lately)) } else { String::new() };
+                    let last = if g.last > 0 { format!("Last played {}", day(g.last)) } else { String::new() };
+                    Fact(s.name(g.appid), hours(g.minutes), join([last, lately]))
+                }));
+            }
+            out.extend([Head("Also sent".into()), Fact("Size of Steam's licence file".into(), format!("{} bytes", thousands(*licences)), "Another size means a game was added".into())]);
+            out
+        }
+        (Held::Achievements(all), _) => all.iter().flat_map(|a| {
+            let mut list: Vec<(&String, u64)> = a.unlocked.iter().enumerate().map(|(i, n)| (n, a.at.get(i).copied().unwrap_or(0))).collect();
+            list.sort_by_key(|l| std::cmp::Reverse(l.1));
+            let head = Head(format!("{}: {} of {}", s.name(a.appid), a.unlocked.len(), a.total));
+            [head].into_iter().chain(list.into_iter().map(|(n, at)| fact(s.achievement(a.appid, n), day(at)))).collect::<Vec<_>>()
+        }).collect(),
+        (Held::Sessions(all), _) => all.iter().rev().map(|p| {
+            let spent = p.spent.into_iter().flat_map(|w| [(w.front, "in the game"), (w.back, "in another window"), (w.away, "away")]);
+            let spent = spent.filter(|w| w.0 > 0).map(|(n, what)| format!("{} {what}", long(n)));
+            Fact(s.name(p.app), long(p.end.saturating_sub(p.start)), join([format!("{} to {}", when(p.start), win::date(p.end).1)].into_iter().chain(spent)))
+        }).collect(),
+        (Held::Facts(all), _) => all.iter().map(|f| {
+            let n = |i: usize| f[i].as_u64().unwrap_or(0);
+            let first = if n(2) > 0 { n(2) } else { n(1) };
+            let word = |i: usize, all: &[&str]| all.get(n(i) as usize).copied().unwrap_or("").to_string();
+            let tags = f[8].as_array().map_or(0, Vec::len);
+            Fact(s.name(n(0) as u32), if n(3) > 0 { format!("{}% liked it", n(3)) } else { String::new() }, join([
+                if first > 0 { format!("Out {}", day(first)) } else { String::new() },
+                word(5, &["", "partly for controllers", "for controllers"]),
+                word(6, &["", "not for Steam Deck", "playable on Steam Deck", "verified on Steam Deck"]),
+                if tags > 0 { format!("{tags} tag{}", if tags == 1 { "" } else { "s" }) } else { String::new() },
+            ]))
+        }).collect(),
+        (Held::Friends(all), _) => all.iter().map(|e| {
+            let (who, app) = (e[2].as_str().unwrap_or(""), e[3].as_u64().unwrap_or(0) as u32);
+            let game = s.name(app);
+            let did = match e[0].as_u64() {
+                Some(2) => format!("Unlocked {} in {game}", s.achievement(app, e[4].as_str().unwrap_or(""))),
+                Some(3) => format!("Got {game}"),
+                Some(9) => format!("Wants {game}"),
+                Some(10) => format!("Recommends {game}"),
+                _ => format!("Played {game} for the first time"),
+            };
+            Fact(s.friends.get(who).cloned().unwrap_or_else(|| who.into()), day(e[1].as_u64().unwrap_or(0)), did)
+        }).collect(),
+        (_, What::Playing(a)) => game(*a).into_iter().chain(me).collect(),
+        (_, What::Stopped(a)) => [Fact("Playing now".into(), "No game".into(), format!("Before: {}", s.name(*a)))].into_iter().chain(me).collect(),
+        (_, What::Changed(a)) => {
+            let [name, number] = game(*a);
+            vec![name, number, Fact("Its achievements".into(), "Not in this one".into(), "The site asks for them after this".into())]
+        }
+        _ => vec![],
+    }
+}
+
+/// The names that `rows` lacks, from Steam's own files. Takes a while: not on the window's thread
+pub fn learn(l: &Line) {
+    let mut steam = Steam::default();
+    steam.look();
+    let root = steam.root();
+    let of = |list: &[Value], i: usize| list.iter().filter_map(|v| v[i].as_u64()).map(|a| a as u32).collect::<HashSet<u32>>();
+    let mut apps: HashSet<u32> = match (&l.held, &l.what) {
+        (Held::Games(g, _), _) => g.iter().map(|g| g.appid).collect(),
+        (Held::Achievements(a), _) => a.iter().map(|a| a.appid).collect(),
+        (Held::Sessions(p), _) => p.iter().map(|p| p.app).collect(),
+        (Held::Facts(f), _) => of(f, 0),
+        (Held::Friends(f), _) => of(f, 3),
+        (_, What::Playing(a) | What::Stopped(a) | What::Changed(a)) => HashSet::from([*a]),
+        _ => HashSet::new(),
+    };
+    let unlocks: Vec<(u32, String, String)> = match &l.held {
+        Held::Achievements(_) | Held::Friends(_) => apps.iter().flat_map(|a| steam::achievement_names(root, *a).into_iter().map(|(n, said)| (*a, n, said))).collect(),
+        _ => vec![],
+    };
+    let friends = match (&l.held, steam.now().account) {
+        (Held::Friends(_), Some(me)) => steam::friend_names(root, me),
+        _ => vec![],
+    };
+    sent::with(|s| apps.retain(|a| !s.knows(*a)));
+    let names = if apps.is_empty() { vec![] } else { library::names(root, &apps) };
+    sent::with(|s| {
+        for (app, name) in names {
+            s.named(app, &name);
+        }
+        s.achievements.extend(unlocks.into_iter().map(|(app, n, said)| ((app, n), said)));
+        s.friends.extend(friends);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sessions::{Session, Spent};
+    use crate::steam::{Achievements, Library};
+    use serde_json::json;
+
+    #[test]
+    fn says_what_a_line_held() {
+        let mut s = Sent::default();
+        s.me = Some("76561197960265729".into());
+        s.named(620, "Portal 2");
+        let game = |appid, minutes| Game { appid, minutes, last: 1_700_000_000 + minutes, lately: minutes / 2 };
+        let mut l = Library { games: vec![game(620, 90), game(400, 0)], licences: 1234 };
+        s.library(&l);
+        l.games[0] = game(620, 120);
+        s.library(&l);
+        let last = |s: &Sent| rows(&s.lines[0], s);
+        let is = |a: &str, b: &str, c: &str| Fact(a.into(), b.into(), c.into());
+        let day = day(1_700_000_120);
+        assert_eq!(last(&s), [
+            Head("Changed since the last time: 1".into()), is("Portal 2", "2.0 h", &format!("Last played {day} · 60 min in the last 2 weeks").replace("60 min", "1.0 h")),
+            Head("All other games: 1".into()), is("App 400", "0 min", &format!("Last played {day}")),
+            Head("Also sent".into()), is("Size of Steam's licence file", "1,234 bytes", "Another size means a game was added"),
+        ]);
+        s.plays(Some(620), None);
+        assert_eq!(last(&s), [is("Game", "Portal 2", ""), is("Its number on Steam", "620", ""), is("Your Steam ID", "76561197960265729", "")]);
+        s.achievements.insert((620, "A".into()), "First".into());
+        s.answered(&[Achievements { appid: 620, total: 3, unlocked: vec!["B".into(), "A".into()], at: vec![0, 1_700_000_000] }]);
+        assert_eq!(last(&s), [Head("Portal 2: 2 of 3".into()), is("First", &day, ""), is("B", "", "")]);
+        let p = Session { app: 620, start: 1_700_000_000, end: 1_700_003_600, spent: Some(Spent { front: 3000, back: 0, away: 30 }) };
+        s.add(What::Sessions(1, 620, 3600, None), Held::Sessions(vec![p]));
+        assert_eq!(last(&s), [is("Portal 2", "1.0 h", &format!("{} to {} · 50 min in the game · 30 s away", when(1_700_000_000), win::date(1_700_003_600).1))]);
+        s.add(What::Facts(2), Held::Facts(vec![json!([620, 1_700_000_000, 0, 91, 0, 1, 3, 0, [19, 21]]), json!([400, 0, 0, 0, 0, 0, 0, 0, []])]));
+        assert_eq!(last(&s), [is("Portal 2", "91% liked it", &format!("Out {day} · partly for controllers · verified on Steam Deck · 2 tags")), is("App 400", "", "")]);
+        s.friends.insert("7".into(), "Sam".into());
+        s.add(What::Friends(2), Held::Friends(vec![json!([2, 1_700_000_000, "7", 620, "A"]), json!([9, 1_700_000_000, "8", 620, ""])]));
+        assert_eq!(last(&s), [is("Sam", &day, "Unlocked First in Portal 2"), is("8", &day, "Wants Portal 2")]);
+        s.plays(None, None);
+        assert_eq!(last(&s)[0], is("Playing now", "No game", "Before: Portal 2"));
+        assert!(!rows(&Line { what: What::Changed(620), held: Held::Nothing, at: String::new(), times: 1 }, &s).is_empty());
+    }
+}
