@@ -71,7 +71,7 @@ pub enum Opens {
     Overlay,
     Browser,
 }
-pub const OPENS: [(Opens, &str); 3] = [(Opens::Nothing, "Do nothing"), (Opens::Overlay, "Show the overlay"), (Opens::Browser, "Open its guide in the browser")];
+pub const OPENS: [(Opens, &str); 3] = [(Opens::Nothing, "Do nothing"), (Opens::Overlay, "Show the overlay"), (Opens::Browser, "Open its guide")];
 pub fn opens() -> Opens {
     let kept = std::fs::read_to_string(dir().join("opens")).ok().and_then(|n| n.trim().parse::<usize>().ok());
     kept.and_then(|n| OPENS.get(n)).map_or(Opens::Nothing, |o| o.0)

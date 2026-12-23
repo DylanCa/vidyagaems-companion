@@ -15,6 +15,7 @@ mod look;
 mod overlay;
 mod sent;
 mod sessions;
+mod settings;
 mod steam;
 mod tray;
 mod update;
