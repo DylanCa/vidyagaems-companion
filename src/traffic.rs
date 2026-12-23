@@ -72,9 +72,16 @@ impl Traffic {
     pub fn on(&self, day: u64) -> Data {
         if self.day == day { self.today } else { Data::default() }
     }
+    fn without_updates(&self) -> u64 {
+        self.ever.all().saturating_sub(self.updates)
+    }
     /// Bytes a second while connected, without the updates. None: too early to say
     pub fn pace(&self) -> Option<u64> {
-        (self.connected >= 10_000).then(|| (self.ever.all() - self.updates.min(self.ever.all())) * 1000 / self.connected)
+        (self.connected >= 10_000).then(|| self.without_updates() * 1000 / self.connected)
+    }
+    /// Bytes a day since the first count, without the updates. The first day counts as a whole one
+    pub fn per_day(&self, now: u64) -> u64 {
+        self.without_updates() * DAY / now.saturating_sub(self.since).max(DAY)
     }
     /// Milliseconds until the site answers. None: it hasn't yet
     pub fn answer(&self) -> Option<u64> {
@@ -242,6 +249,7 @@ pub fn rows() -> Vec<Row> {
         fact(tr!("Sent"), size(today.sent)),
         fact(tr!("Received"), size(today.got)),
         Row::Head(tr!("On average").into()),
+        Row::Fact(tr!("Data per day").into(), size(t.per_day(win::now())), tr!("Since {0}, without updates", s.since)),
         Row::Fact(tr!("Data per second").into(), s.pace, tr!("While connected, without updates").into()),
         Row::Fact(tr!("Answer time").into(), s.answer, tr!("How long the site takes to answer").into()),
     ]);
@@ -264,6 +272,7 @@ mod tests {
         assert_eq!((t.since, t.ever.all(), t.on(2)), (5, 1136, Data { sent: 1, got: 1000 }));
         (t.connected, t.answers, t.waited) = (68_000, 4, 330);
         assert_eq!((t.pace(), t.answer()), (Some(2), Some(82)));
+        assert_eq!([5, 5 + DAY, 5 + 4 * DAY].map(|now| t.per_day(now)), [136, 136, 34]);
         assert_eq!(Traffic::read(&t.write()), Some(t));
         assert_eq!(Traffic::read("1 2 x"), None);
     }
