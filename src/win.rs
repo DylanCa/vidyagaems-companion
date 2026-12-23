@@ -44,6 +44,18 @@ pub fn date(at: u64) -> (String, String) {
         (String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize]), written(&local))
     }
 }
+/// The same moment on this PC's clock, as seconds since 1970 there
+pub fn local(at: u64) -> u64 {
+    let t = (at + FROM_1601) * 10_000_000;
+    let t = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
+    unsafe {
+        let (mut utc, mut local, mut out): (SYSTEMTIME, SYSTEMTIME, FILETIME) = std::mem::zeroed();
+        if FileTimeToSystemTime(&t, &mut utc) == 0 || SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) == 0 || SystemTimeToFileTime(&local, &mut out) == 0 {
+            return at;
+        }
+        (((out.dwHighDateTime as u64) << 32 | out.dwLowDateTime as u64) / 10_000_000).saturating_sub(FROM_1601)
+    }
+}
 /// Windows counts from 1601: this many seconds before unix time
 const FROM_1601: u64 = 11_644_473_600;
 

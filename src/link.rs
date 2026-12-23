@@ -13,7 +13,7 @@
 //   list    a game's achievements: names, texts, pictures      lists   which of these games' achievements are called what?
 //   friends what friends did, only when that's on (library.rs)
 //   begin   a game starts, and you want its guide then         guide   it has one
-//                                                              recap   the lines to show when a game closed
+//                                                              recap   what's next in the game that just closed
 //   bye     unpaired here                                   icon    a small picture for it
 //                                                               look    the colours of our window, as picked on the site (look.rs)
 // The site can't change anything else here: the settings are only in our window (tray.rs).
@@ -136,6 +136,7 @@ pub fn run(asks: Receiver<Ask>, show: impl Fn(Status)) {
         if started.elapsed() > RETRY_MAX {
             retry = RETRY_FIRST;
         }
+        sent::with(|s| s.online(false));
         overlay::connected(false);
         show(Status::Offline);
         match asks.recv_timeout(retry) {
@@ -226,6 +227,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
     let (mut friends, mut friends_at) = (Friends::default(), None::<Instant>);
     let mut last: Option<(u32, u64)> = None; // the game that ran, and when that was last seen
     let mut looks = 0;
+    let mut closed: Option<u32> = None; // the game we asked a recap for
     let mut opened: Option<u32> = None; // the game the overlay opened by itself for: it closes with it
     sent::with(|s| s.stop());
     loop {
@@ -237,6 +239,10 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
         match m["t"].as_str() {
             Some("hello") => {
                 mine = m["steamid"].as_str().map(str::to_string);
+                if let Some(id) = &mine {
+                    keep::set_me(id);
+                }
+                sent::with(|s| s.online(true));
                 fresh = true;
                 overlay::connected(true);
             }
@@ -259,9 +265,12 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
                 }
                 keep::Opens::Browser => tray::browse(&format!("{}/companion?game={}", site(), m["appid"])),
             },
-            Some("recap") if keep::recaps() => {
-                let lines = m["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).take(5).map(|l| l.chars().take(120).collect());
-                overlay::note(&m["title"].as_str().unwrap_or("").chars().take(80).collect::<String>(), lines.collect());
+            // The rest of a recap is known here (mine.rs)
+            Some("recap") => {
+                let next = m["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str()?.strip_prefix("Next: ")).next();
+                if let Some((app, next)) = closed.zip(next) {
+                    sent::with(|s| s.goes_on(app, next));
+                }
             }
             Some("names") => sent::with(|s| {
                 for (app, name) in m["names"].as_object().into_iter().flatten().take(200) {
@@ -327,7 +336,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             sent::with(|s| {
                 if ours {
                     s.me = steam.now().steamid();
-                    s.plays(playing, progress(&steam, playing));
+                    s.plays(playing);
                 } else {
                     s.stop();
                 }
@@ -349,7 +358,10 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
                 for some in list.chunks(BATCH) {
                     let last = &some[some.len() - 1];
                     since = Some(last.end);
-                    let recap = keep::recaps() && last.end + 60 > win::now() && steam.now().playing != Some(last.app);
+                    let recap = last.end + 60 > win::now() && steam.now().playing != Some(last.app);
+                    if recap {
+                        closed = Some(last.app);
+                    }
                     out.push(json!({ "t": "sessions", "list": some.iter().map(session).collect::<Vec<_>>(), "recap": recap }));
                     sent::with(|s| s.add(sent::What::Sessions(some.len(), last.app, last.end - last.start, last.spent.map(|w| w.front)), Held::Sessions(some.to_vec())));
                 }
@@ -402,12 +414,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             looks += 1;
             if let Some(app) = changes.achievements.filter(|_| on(Kind::Unlocks)) {
                 out.push(json!({ "t": "changed", "appid": app }));
-                sent::with(|s| {
-                    s.add(sent::What::Changed(app), Held::Nothing);
-                    if s.playing == Some(app) {
-                        s.progress = progress(&steam, Some(app));
-                    }
-                });
+                sent::with(|s| s.add(sent::What::Changed(app), Held::Nothing));
             }
         }
         for m in out {
@@ -427,11 +434,6 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             show(status);
         }
     }
-}
-
-/// Unlocked and total in the running game
-fn progress(steam: &Steam, app: Option<u32>) -> Option<(usize, usize)> {
-    steam.achievements(app?).map(|a| (a.unlocked.len(), a.total))
 }
 
 fn now(steam: &Steam, ours: bool, playing: Option<u32>) -> Value {

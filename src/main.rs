@@ -1,5 +1,5 @@
 // The Vidyagaems helper: reads Steam's files on this PC (steam.rs, sessions.rs, library.rs) and tells the site what they say (link.rs), from an icon
-// beside the clock (tray.rs). It can show the step of your guide over a game (overlay.rs), with three shortcuts (keys.rs). It reads no other files, writes none but its key and
+// beside the clock. Its window (tray.rs) shows what this PC knows about your games (mine.rs) and a log of what was sent (sent.rs). It can show the step of your guide over a game (overlay.rs), with three shortcuts (keys.rs). It reads no other files, writes none but its key and
 // settings (keep.rs) and its own updates (update.rs), and needs no administrator.
 //   --quiet    started with Windows: no window when this PC isn't paired
 //   --updated  an update just started it
@@ -13,7 +13,9 @@ mod keys;
 mod library;
 mod link;
 mod look;
+mod mine;
 mod overlay;
+mod pages;
 mod sent;
 mod sessions;
 mod settings;
@@ -49,6 +51,7 @@ fn main() {
     look::owner(hwnd);
     overlay::start(hwnd);
     std::thread::spawn(sessions::run);
+    std::thread::spawn(move || mine::run(hwnd));
     std::thread::spawn(move || link::run(asked, |s| tray::show(hwnd, s)));
     std::thread::spawn(move || update::run(hwnd, updated, checks));
     if !quiet && (updated || keep::key().is_none()) {
