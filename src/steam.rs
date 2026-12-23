@@ -107,6 +107,14 @@ impl Steam {
         self.see(Now { account, playing: account.and((reg.app != 0).then_some(reg.app)) })
     }
 
+    /// The same for one account, also while Steam or the account is signed out
+    pub fn look_for(&mut self, account: u32) -> Changes {
+        let reg = win::steam_registry();
+        self.root = reg.path;
+        let playing = (reg.running && reg.account == account && reg.app != 0).then_some(reg.app);
+        self.see(Now { account: Some(account), playing })
+    }
+
     fn see(&mut self, now: Now) -> Changes {
         let mut changes = Changes { now: now != self.now, ..Default::default() };
         if now.account != self.now.account {
@@ -178,12 +186,24 @@ impl Steam {
         if !self.current(app, stamp(&path)?.0) {
             return None;
         }
-        let schema = parse_schema(&std::fs::read(self.root.join("appcache").join("stats").join(format!("UserGameStatsSchema_{app}.bin"))).ok()?);
-        if schema.is_empty() {
-            return None;
-        }
-        Some(unlocked(&schema, &vdf::parse_binary(&std::fs::read(&path).ok()?)?, app))
+        unlocked_in(&self.root, self.now.account?, app)
     }
+}
+
+/// The games with a file of this account's achievements here, and when each was written
+pub fn with_achievements(root: &Path, account: u32) -> Vec<(u32, Option<SystemTime>)> {
+    let start = format!("UserGameStats_{account}_");
+    let files = std::fs::read_dir(root.join("appcache").join("stats")).into_iter().flatten().flatten();
+    files.filter_map(|f| Some((f.file_name().to_str()?.strip_prefix(&start)?.strip_suffix(".bin")?.parse().ok()?, f.metadata().ok().and_then(|m| m.modified().ok())))).collect()
+}
+/// What that file says, also when newer achievements are only known to another PC (see `current`)
+pub fn unlocked_in(root: &Path, account: u32, app: u32) -> Option<Achievements> {
+    let stats = root.join("appcache").join("stats");
+    let schema = parse_schema(&std::fs::read(stats.join(format!("UserGameStatsSchema_{app}.bin"))).ok()?);
+    if schema.is_empty() {
+        return None;
+    }
+    Some(unlocked(&schema, &vdf::parse_binary(&std::fs::read(stats.join(format!("UserGameStats_{account}_{app}.bin"))).ok()?)?, app))
 }
 
 /// What the achievements of a game are called: their names in Steam's API, and those people see
@@ -353,6 +373,8 @@ mod tests {
         let mut s = folder("elsewhere", later, "");
         s.see(Now { account: Some(7), playing: None });
         assert_eq!(s.achievements(620), None);
+        assert_eq!(with_achievements(&s.root, 7).iter().map(|a| a.0).collect::<Vec<_>>(), [620]);
+        assert_eq!(unlocked_in(&s.root, 7, 620).map(|a| a.unlocked.len()), Some(1)); // for our own window it's still good
         s.see(Now { account: Some(7), playing: Some(620) }); // now it runs here: Steam brought it up to date
         assert!(s.achievements(620).is_some());
 

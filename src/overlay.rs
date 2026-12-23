@@ -26,7 +26,6 @@ const CLASS: &str = "VidyagaemsOverlay";
 const BIG_CLASS: &str = "VidyagaemsUnlock";
 const BIG_WIDTH: i32 = 420;
 const BIG_FOR: u32 = 6000;
-const NOTE_FOR: u32 = 12000;
 const DID_FOR: u32 = 5000;
 const WIDTH: i32 = 340;
 const PAD: i32 = 12;
@@ -64,20 +63,19 @@ struct View {
     /// The latest unlock, for the big one
     got: Item,
 }
-/// An unlock, shown big, or a note: a title and some lines, without a picture
+/// An unlock, shown big
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Unlock {
     what: Item,
     title: String,
     count: String,
-    lines: Vec<String>,
 }
 impl Unlock {
     /// When the same game has more than before, with a new latest one: what you mark as done yourself is no unlock
     fn between(old: &View, new: &View) -> Option<Unlock> {
         let more = new.done.checked_sub(old.done).filter(|m| *m > 0 && old.name == new.name && old.total == new.total && !new.got.name.is_empty() && old.got.name != new.got.name)?;
         let title = if new.done == new.total { "That's 100%!".into() } else if more > 1 { format!("{more} achievements unlocked") } else { "Achievement unlocked".into() };
-        Some(Unlock { what: new.got.clone(), title, count: format!("{} of {}", new.done, new.total), lines: Vec::new() })
+        Some(Unlock { what: new.got.clone(), title, count: format!("{} of {}", new.done, new.total) })
     }
 }
 #[derive(Default)]
@@ -163,11 +161,6 @@ pub fn toggle() {
 pub fn press(what: &'static str) {
     with(|n| n.press = n.view.as_ref().map(|_| what));
 }
-/// A title and some lines in the middle of the screen for some seconds, also while the overlay is closed
-pub fn note(title: &str, lines: Vec<String>) {
-    with(|n| n.unlock = Some(Unlock { title: title.into(), lines, ..Default::default() }));
-    changed();
-}
 
 fn text(v: &Value, most: usize) -> String {
     v.as_str().unwrap_or_default().chars().filter(|c| !c.is_control() || *c == '\n').take(most).collect()
@@ -216,11 +209,10 @@ pub unsafe fn update() {
     let old = WINDOW.get();
     let o = keep::overlay();
     if let Some(u) = with(|n| n.unlock.take()) {
-        let unlock = u.lines.is_empty();
-        if unlock && !o.quiet {
+        if !o.quiet {
             chime::play();
         }
-        if !unlock || (!o.small && !u.what.name.is_empty()) {
+        if !o.small && !u.what.name.is_empty() {
             big(u);
         }
     } else if let Some((h, u)) = BIG.with_borrow(|b| b.clone()) {
@@ -256,7 +248,7 @@ unsafe fn create(class: &str, title: &str, at: POINT, more: WINDOW_EX_STYLE) -> 
     CreateWindowExW(style, wide(class).as_ptr(), wide(title).as_ptr(), WS_POPUP, at.x, at.y, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null())
 }
 
-/// Shows an unlock or a note for some seconds, on the overlay's screen. A new one takes the place of the one there
+/// Shows an unlock for some seconds, on the overlay's screen. A new one takes the place of the one there
 unsafe fn big(u: Unlock) {
     let old = BIG.take();
     let hwnd = old.map_or_else(|| create(BIG_CLASS, &u.title, place(), WS_EX_TRANSPARENT), |o| o.0);
@@ -265,7 +257,7 @@ unsafe fn big(u: Unlock) {
     }
     show_big(hwnd, &u);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    SetTimer(hwnd, 1, if u.lines.is_empty() { BIG_FOR } else { NOTE_FOR }, None);
+    SetTimer(hwnd, 1, BIG_FOR, None);
     BIG.set(Some((hwnd, u)));
 }
 unsafe fn show_big(hwnd: HWND, u: &Unlock) {
@@ -427,16 +419,6 @@ unsafe fn picture(dc: HDC, n: &Now, icon: &str, r: RECT, round: i32) {
 unsafe fn paint_big(dc: HDC, n: &Now, u: &Unlock, px: &dyn Fn(i32) -> i32) -> i32 {
     let font = |size: i32, weight: i32| CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, ANTIALIASED_QUALITY as u32, 0, wide("Segoe UI").as_ptr());
     let (small, large) = (font(13, 600), font(20, 600));
-    if !u.lines.is_empty() {
-        let (left, right, mut y) = (px(16), px(BIG_WIDTH - 16), px(14));
-        for (i, s) in std::iter::once(&u.title).chain(&u.lines).enumerate() {
-            let (font, colour) = if i == 0 { (large, draw::TEXT) } else { (small, draw::MUTED) };
-            y += draw::lines(dc, font, colour, RECT { left, top: y, right, bottom: y }, 2, s) + px(4);
-        }
-        DeleteObject(small);
-        DeleteObject(large);
-        return y + px(10);
-    }
     let side = px(56);
     picture(dc, n, &u.what.icon, rect(px(14), px(14), side, side), px(8));
     let (left, right) = (px(84), px(BIG_WIDTH - 14));

@@ -39,7 +39,7 @@ use What::*;
 pub const ROWS: [Row; 23] = [
     row(STARTS, 0, "Start with Windows", Switch(win::starts_with_windows)),
     row(UPDATES, 0, "Update by itself", Switch(keep::updates)),
-    row(SITE, 0, "Open Vidyagaems", Link),
+    row(MANAGE, 0, "Manage PCs on the site", Link),
     row(CODE_AT, 0, "Source code", Link),
     row(UNPAIR, 0, "Unpair this PC", Press(|| if unpairing() { "Sure? Click again" } else { "Unpair" }.into())),
     data(SENDS, "Send data", "The switch for everything below", keep::sends),
@@ -89,7 +89,6 @@ pub fn find(id: usize) -> Option<&'static Row> {
 /// Does it do something now? Straight on the game, clicks always go through
 pub fn works(id: usize, paired: bool) -> bool {
     match id {
-        RECAPS => keep::sends() && keep::kind(Kind::Sessions),
         STARTING_ROW => keep::sends() && keep::kind(Kind::Game),
         _ if id == KINDS + Kind::Times as usize => keep::sends() && keep::kind(Kind::Sessions),
         _ if (KINDS..KINDS + keep::KINDS.len()).contains(&id) => keep::sends(),

@@ -255,7 +255,13 @@ struct All {
     news: u32,
 }
 impl All {
+    /// Without those from while they weren't to be sent
     fn sessions(&self, account: u32, since: u64) -> Vec<Session> {
+        let mut out = self.every(account, since);
+        out.retain(|s| !self.times.off.iter().any(|&(from, to)| s.end > from && (to == 0 || s.start < to)));
+        out
+    }
+    fn every(&self, account: u32, since: u64) -> Vec<Session> {
         let t = &self.times;
         let overlap = |a: (u64, u64), b: (u64, u64)| a.1.min(b.1).saturating_sub(a.0.max(b.0));
         // One look apart is still the same session
@@ -272,7 +278,6 @@ impl All {
                 out.push(Session { app: w.app, start: w.start, end: w.end, spent: Some(w.spent).filter(Spent::known) });
             }
         }
-        out.retain(|s| !t.off.iter().any(|&(from, to)| s.end > from && (to == 0 || s.start < to)));
         out.sort_by_key(|s| s.end);
         out
     }
@@ -291,6 +296,23 @@ pub fn news() -> u32 {
 /// This account's sessions that ended after `since`, oldest first
 pub fn ended(account: u32, since: u64) -> Vec<Session> {
     with(|a| a.sessions(account, since))
+}
+
+/// All of them, for our own window
+pub fn all(account: u32) -> Vec<Session> {
+    with(|a| a.every(account, 0))
+}
+/// Since when this game runs, and how much of that was in it
+pub fn running(app: u32) -> Option<(u64, Option<Spent>)> {
+    with(|a| {
+        let watched = a.times.watched.last().filter(|w| a.times.now && w.app == app);
+        let start = a.log.running.get(&app).map(|r| r.start).or(watched.map(|w| w.start))?;
+        Some((start, watched.map(|w| w.spent).filter(Spent::known)))
+    })
+}
+/// Who was signed in to Steam last
+pub fn signed_in() -> Option<u32> {
+    with(|a| a.accounts.0.last().map(|l| l.1))
 }
 
 /// On a thread of its own, so it goes on while the site can't be reached
