@@ -1,0 +1,37 @@
+// The Vidyagaems helper: reads Steam's files on this PC (steam.rs) and tells the site what they say (link.rs), from an icon
+// beside the clock (tray.rs). It reads no other files, writes none but its key (keep.rs), and needs no administrator.
+//   --quiet   started with Windows: no window when this PC isn't paired
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
+mod draw;
+mod keep;
+mod link;
+mod sent;
+mod steam;
+mod tray;
+mod vdf;
+mod win;
+
+use std::ptr::null;
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
+
+fn main() {
+    let quiet = std::env::args().any(|a| a == "--quiet");
+    unsafe {
+        // Only once: a second start shows the first one's window
+        CreateMutexW(null(), 0, win::wide("VidyagaemsHelperRuns").as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            PostMessageW(FindWindowW(win::wide(tray::CLASS).as_ptr(), null()), tray::SHOW, 0, 0);
+            return;
+        }
+    }
+    let (asks, asked) = std::sync::mpsc::channel();
+    let hwnd = tray::start(asks);
+    std::thread::spawn(move || link::run(asked, |s| tray::show(hwnd, s)));
+    if !quiet && keep::key().is_none() {
+        unsafe { PostMessageW(hwnd as _, tray::SHOW, 0, 0) };
+    }
+    tray::wait(hwnd);
+}

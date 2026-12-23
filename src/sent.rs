@@ -1,0 +1,168 @@
+// What was sent lately, for the window (tray.rs): kept in memory only, gone when the helper stops.
+use crate::steam::{Achievements, Library};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// "Sending data" stays this long after the last thing sent, else nobody would see it
+const JUST_NOW: Duration = Duration::from_secs(10);
+const KEPT: usize = 50;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum What {
+    Playing(u32),
+    Stopped(u32),
+    /// The playtime of all games, and those that changed since the last time: app, minutes
+    Playtime(usize, Vec<(u32, u64)>),
+    /// The running game has something new; the site then asks for it
+    Changed(u32),
+    /// What the site asked for: app, unlocked, total
+    Achievements(Vec<(u32, usize, usize)>),
+}
+
+pub struct Line {
+    pub what: What,
+    /// As the clock beside the icon writes it
+    pub at: String,
+    /// The same thing several times in a row is one line
+    pub times: u32,
+}
+
+#[derive(Default)]
+pub struct Sent {
+    pub lines: VecDeque<Line>,
+    /// Told by the site: the files read here only have numbers
+    names: HashMap<u32, String>,
+    pub playing: Option<u32>,
+    /// Unlocked and total in the running game
+    pub progress: Option<(usize, usize)>,
+    minutes: HashMap<u32, u64>,
+    /// Games, minutes, minutes in the last two weeks
+    pub totals: Option<(usize, u64, u64)>,
+    last: Option<Instant>,
+}
+
+static SENT: Mutex<Option<Sent>> = Mutex::new(None);
+pub fn with<R>(f: impl FnOnce(&mut Sent) -> R) -> R {
+    let mut s: MutexGuard<Option<Sent>> = SENT.lock().unwrap_or_else(|e| e.into_inner());
+    f(s.get_or_insert_default())
+}
+
+impl Sent {
+    pub fn add(&mut self, what: What) {
+        self.last = Some(Instant::now());
+        let at = crate::win::clock();
+        if let Some(l) = self.lines.front_mut().filter(|l| l.what == what) {
+            l.at = at;
+            l.times += 1;
+            return;
+        }
+        self.lines.push_front(Line { what, at, times: 1 });
+        self.lines.truncate(KEPT);
+    }
+    /// A game runs, or something was sent just now
+    pub fn sending(&self) -> bool {
+        self.playing.is_some() || self.last.is_some_and(|l| l.elapsed() < JUST_NOW)
+    }
+    /// Nothing of this account is sent any more
+    pub fn stop(&mut self) {
+        *self = Sent { lines: std::mem::take(&mut self.lines), names: std::mem::take(&mut self.names), ..Default::default() };
+    }
+
+    pub fn plays(&mut self, app: Option<u32>, progress: Option<(usize, usize)>) {
+        self.progress = progress;
+        if app == self.playing {
+            return;
+        }
+        let was = std::mem::replace(&mut self.playing, app);
+        if let Some(what) = app.map(What::Playing).or(was.map(What::Stopped)) {
+            self.add(what);
+        }
+    }
+    pub fn library(&mut self, l: &Library) {
+        let now: HashMap<u32, u64> = l.games.iter().map(|g| (g.appid, g.minutes)).collect();
+        let first = self.minutes.is_empty();
+        let changed = l.games.iter().filter(|g| !first && self.minutes.get(&g.appid) != Some(&g.minutes)).map(|g| (g.appid, g.minutes)).collect();
+        self.minutes = now;
+        self.totals = Some((l.games.len(), l.games.iter().map(|g| g.minutes).sum(), l.games.iter().map(|g| g.lately).sum()));
+        self.add(What::Playtime(l.games.len(), changed));
+    }
+    pub fn answered(&mut self, games: &[Achievements]) {
+        if games.is_empty() {
+            return; // nothing left this PC
+        }
+        let list: Vec<_> = games.iter().map(|a| (a.appid, a.unlocked.len(), a.total)).collect();
+        if let Some(g) = list.iter().find(|g| Some(g.0) == self.playing) {
+            self.progress = Some((g.1, g.2));
+        }
+        self.add(What::Achievements(list));
+    }
+
+    pub fn named(&mut self, app: u32, name: &str) {
+        self.names.insert(app, name.chars().filter(|c| !c.is_control()).take(120).collect());
+    }
+    pub fn name(&self, app: u32) -> String {
+        self.names.get(&app).cloned().unwrap_or_else(|| format!("App {app}"))
+    }
+    /// A line for people
+    pub fn say(&self, what: &What) -> String {
+        match what {
+            What::Playing(a) => format!("You're playing {}", self.name(*a)),
+            What::Stopped(a) => format!("You stopped playing {}", self.name(*a)),
+            What::Playtime(_, c) if c.len() == 1 => format!("{} played in {}", hours(c[0].1), self.name(c[0].0)),
+            What::Playtime(n, _) => format!("Playtime of {}", games(*n)),
+            What::Changed(a) => format!("Something new in {}", self.name(*a)),
+            What::Achievements(l) if l.len() == 1 => format!("{} of {} achievements in {}", l[0].1, l[0].2, self.name(l[0].0)),
+            What::Achievements(l) => format!("Achievements of {}", games(l.len())),
+        }
+    }
+}
+
+fn games(n: usize) -> String {
+    format!("{} game{}", thousands(n as u64), if n == 1 { "" } else { "s" })
+}
+pub fn hours(minutes: u64) -> String {
+    match minutes {
+        0..60 => format!("{minutes} min"),
+        60..6000 => format!("{:.1} h", minutes as f64 / 60.0),
+        _ => format!("{} h", thousands(minutes / 60)),
+    }
+}
+pub fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    s.char_indices().flat_map(|(i, c)| (i > 0 && (s.len() - i) % 3 == 0).then_some(',').into_iter().chain([c])).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::steam::Game;
+
+    #[test]
+    fn says_what_was_sent() {
+        let mut s = Sent::default();
+        assert!(!s.sending());
+        let game = |appid, minutes| Game { appid, minutes, last: 1, lately: 5 };
+        let mut l = Library { games: vec![game(620, 95), game(400, 90_000)], licences: 1 };
+        s.library(&l);
+        assert!(s.sending());
+        assert_eq!(s.totals, Some((2, 90_095, 10)));
+        s.plays(Some(620), Some((1, 2)));
+        l.games[0].minutes = 130;
+        s.library(&l);
+        s.named(620, "Portal 2\n");
+        let a = Achievements { appid: 620, total: 2, unlocked: vec!["A".into(), "B".into()], at: vec![0, 0] };
+        s.answered(&[a.clone()]);
+        s.answered(&[a]);
+        s.answered(&[]);
+        assert_eq!(s.progress, Some((2, 2)));
+        s.plays(None, None);
+        let said: Vec<_> = s.lines.iter().map(|l| (s.say(&l.what), l.times)).collect();
+        let want = [("You stopped playing Portal 2", 1), ("2 of 2 achievements in Portal 2", 2), ("2.2 h played in Portal 2", 1), ("You're playing Portal 2", 1), ("Playtime of 2 games", 1)];
+        assert_eq!(said, want.map(|(t, n)| (t.to_string(), n)));
+        assert_eq!((hours(90_000), thousands(1_234_567)), ("1,500 h".into(), "1,234,567".into()));
+        s.stop();
+        assert!(!s.sending());
+        assert_eq!(s.lines.len(), 5);
+    }
+}

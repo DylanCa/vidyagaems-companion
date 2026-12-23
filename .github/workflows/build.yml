@@ -1,0 +1,45 @@
+# Tests and builds the helper on Windows, for pull requests into dev, and releases (release.yml).
+name: Build
+on:
+  pull_request:
+    branches: [dev]
+  workflow_call:
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: The installer
+        run: |
+          nsis="/c/Program Files (x86)/NSIS/makensis.exe"
+          [ -f "$nsis" ] || choco install nsis -y --no-progress
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          "$nsis" -V2 -DVERSION="$version" -DEXE="$(cygpath -aw target/release/vidyagaems-helper.exe)" installer/helper.nsi
+          sha256sum Vidyagaems-Helper-Setup.exe | tee Vidyagaems-Helper-Setup.exe.sha256
+      - name: It installs, starts and leaves nothing behind
+        shell: pwsh
+        run: |
+          $dir = "$env:LOCALAPPDATA\Programs\Vidyagaems Helper"; $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          Start-Process .\Vidyagaems-Helper-Setup.exe /S -Wait
+          if (-not (Get-ItemProperty $run)."Vidyagaems Helper") { throw "doesn't start with Windows" }
+          $p = Start-Process "$dir\vidyagaems-helper.exe" "--quiet" -PassThru; Start-Sleep 5
+          if ($p.HasExited) { throw "it stopped" }
+          Start-Process "$dir\uninstall.exe" "/S _?=$dir" -Wait
+          if (-not $p.HasExited -or (Test-Path "$dir\vidyagaems-helper.exe") -or (Get-ItemProperty $run)."Vidyagaems Helper") { throw "something is left" }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: installer
+          path: Vidyagaems-Helper-Setup.exe*
+          if-no-files-found: error
+          retention-days: 14

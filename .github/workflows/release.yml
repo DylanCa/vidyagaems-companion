@@ -1,0 +1,45 @@
+# A pull request merged into main is a release: the installer is built from exactly that code and published, with its SHA-256
+# and GitHub's proof of where it was built. The version is the one in Cargo.toml. Then dev is put back on main.
+name: Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v6
+        with:
+          name: installer
+      - name: Proof of where it was built
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: Vidyagaems-Helper-Setup.exe
+      - name: Publish
+        run: |
+          v="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          gh release create "$v" Vidyagaems-Helper-Setup.exe Vidyagaems-Helper-Setup.exe.sha256 --target "$GITHUB_SHA" --title "$v" --notes "$(git log -1 --format=%s)"
+      - name: Put dev back on main, unless it has newer work
+        run: |
+          if git diff --quiet origin/main origin/dev; then git push --force-with-lease=dev:"$(git rev-parse origin/dev)" origin origin/main:refs/heads/dev
+          else echo "::warning::dev has work that isn't in main: rebase it by hand"; fi
