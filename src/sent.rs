@@ -1,6 +1,7 @@
 // The log: what was sent lately and whether the site was there, for the window (tray.rs): kept in memory only, gone when the helper stops.
 use crate::sessions::Session;
-use crate::steam::{Achievements, Game, Library};
+use crate::news::Part;
+use crate::steam::{Achievements, Game};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
@@ -15,7 +16,7 @@ const KEPT: usize = 100;
 pub enum What {
     Playing(u32),
     Stopped(u32),
-    /// The playtime of all games, and those that changed since the last time: app, minutes
+    /// The playtime of this many games. When only those that changed were sent: app, minutes of each
     Playtime(usize, Vec<(u32, u64)>),
     /// The running game has something new; the site then asks for it
     Changed(u32),
@@ -40,8 +41,8 @@ pub enum Held {
     /// Only what the line says
     #[default]
     Nothing,
-    /// And the size of the licence file
-    Games(Vec<Game>, u64),
+    /// The size of the licence file, and the games that aren't in Steam's list any more
+    Games(Vec<Game>, u64, Vec<u32>),
     Achievements(Vec<Achievements>),
     Sessions(Vec<Session>),
     /// As library.rs makes them
@@ -79,7 +80,6 @@ pub struct Sent {
     /// The site's next achievement for a game, from its recap
     pub next: HashMap<u32, String>,
     online: bool,
-    minutes: HashMap<u32, u64>,
     last: Option<Instant>,
 }
 
@@ -131,12 +131,12 @@ impl Sent {
             self.add(what, Held::Nothing);
         }
     }
-    pub fn library(&mut self, l: &Library) {
-        let now: HashMap<u32, u64> = l.games.iter().map(|g| (g.appid, g.minutes)).collect();
-        let first = self.minutes.is_empty();
-        let changed = l.games.iter().filter(|g| !first && self.minutes.get(&g.appid) != Some(&g.minutes)).map(|g| (g.appid, g.minutes)).collect();
-        self.minutes = now;
-        self.add(What::Playtime(l.games.len(), changed), Held::Games(l.games.clone(), l.licences));
+    pub fn library(&mut self, p: &Part, licences: u64) {
+        if p.same {
+            return; // nothing new left this PC
+        }
+        let changed = p.games.iter().filter(|_| !p.all).map(|g| (g.appid, g.minutes)).collect();
+        self.add(What::Playtime(p.games.len(), changed), Held::Games(p.games.clone(), licences, p.gone.clone()));
     }
     pub fn answered(&mut self, games: &[Achievements]) {
         if games.is_empty() {
@@ -169,6 +169,7 @@ impl Sent {
             What::Playing(a) => format!("You're playing {}", self.name(*a)),
             What::Stopped(a) => format!("You stopped playing {}", self.name(*a)),
             What::Playtime(_, c) if c.len() == 1 => format!("{} played in {}", hours(c[0].1), self.name(c[0].0)),
+            What::Playtime(0, _) => "Your list of games changed".into(),
             What::Playtime(n, _) => format!("Playtime of {}", games(*n)),
             What::Changed(a) => format!("Something new in {}", self.name(*a)),
             What::Achievements(l) if l.len() == 1 => format!("{} of {} achievements in {}", l[0].1, l[0].2, self.name(l[0].0)),
@@ -210,12 +211,12 @@ mod tests {
         let mut s = Sent::default();
         assert!(!s.sending());
         let game = |appid, minutes| Game { appid, minutes, last: 1, lately: 5 };
-        let mut l = Library { games: vec![game(620, 95), game(400, 90_000)], licences: 1 };
-        s.library(&l);
+        let part = |games, all, same| Part { message: Value::Null, all, games, gone: vec![], same };
+        s.library(&part(vec![game(620, 95), game(400, 90_000)], true, false), 1);
         assert!(s.sending());
         s.plays(Some(620));
-        l.games[0].minutes = 130;
-        s.library(&l);
+        s.library(&part(vec![], false, true), 1);
+        s.library(&part(vec![game(620, 130)], false, false), 1);
         s.named(620, "Portal 2\n");
         let a = Achievements { appid: 620, total: 2, unlocked: vec!["A".into(), "B".into()], at: vec![0, 0] };
         s.answered(&[a.clone()]);

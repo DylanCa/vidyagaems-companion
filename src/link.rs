@@ -2,7 +2,8 @@
 //   We say                                                      The site says
 //   hello   this PC's name and our version                      code    type this on the site to pair this PC
 //   steam   is Steam running, and the game that runs            paired  our key, kept in keep.rs
-//   games   [app, minutes, last played, last two weeks] each    hello   whose account this PC is paired with
+//   games   [app, minutes, last played, last two weeks] each    hello   whose account this PC is paired with, and what the site has of it
+//   played  the same, only of games that changed since         have    it has all of that now, or needs everything again (news.rs)
 //   changed the running game has new achievements               read    which achievements are unlocked in these games?
 //   achs    the answer to read                                  unpaired
 //   set     is "send data" on                               names   the names of games we sent the numbers of, for our window
@@ -18,8 +19,9 @@
 //                                                               look    the colours of our window, as picked on the site (look.rs)
 // The site can't change anything else here: the settings are only in our window (tray.rs).
 // While "send data" is off, or when Steam is signed in to another account than the paired one, the site is only told that Steam isn't running.
-use crate::library::{self, Friends};
+use crate::library;
 use crate::look;
+use crate::news::{Activity, Playtime};
 use crate::overlay;
 use crate::sent::{self, Held};
 use crate::sessions::{self, Session};
@@ -224,7 +226,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
     let mut news = 0; // sessions.rs's count when they were sent
     let mut wanted: Vec<u32> = vec![]; // the facts the site asked for
     let (mut lists, mut listed) = (Vec::<u32>::new(), Vec::<(u32, usize)>::new()); // those whose achievement list it asked for, and those that went
-    let (mut friends, mut friends_at) = (Friends::default(), None::<Instant>);
+    let (mut playtime, mut friends, mut friends_at) = (Playtime::default(), Activity::default(), None::<Instant>);
     let mut last: Option<(u32, u64)> = None; // the game that ran, and when that was last seen
     let mut looks = 0;
     let mut closed: Option<u32> = None; // the game we asked a recap for
@@ -242,9 +244,16 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
                 if let Some(id) = &mine {
                     keep::set_me(id);
                 }
+                (playtime, friends) = (Playtime::open(&m["have"]), Activity::open(&m["have"]));
                 sent::with(|s| s.online(true));
                 fresh = true;
                 overlay::connected(true);
+            }
+            Some("have") if mine.is_some() => {
+                fresh = playtime.hear(&m);
+                if friends.hear(&m) {
+                    friends_at = None;
+                }
             }
             Some("overlay" | "icon") if mine.is_some() => overlay::hear(&m),
             Some("look") if mine.is_some() => look::hear(&m),
@@ -309,7 +318,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
         if mine.is_some() && told.as_ref() != Some(&set) {
             fresh = true; // turned on or off: everything again, or that there's nothing
             told = Some(set.clone());
-            (friends, friends_at) = Default::default();
+            friends_at = None;
             if say(ws, set).is_err() {
                 return End::Lost;
             }
@@ -344,8 +353,9 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
         }
         if ours {
             if on(Kind::Playtime) && (changes.library || fresh) {
-                out.push(games(&steam));
-                sent::with(|s| s.library(steam.library()));
+                let part = playtime.part(steam.library());
+                sent::with(|s| s.library(&part, steam.library().licences));
+                out.push(part.message);
             }
             let account = steam.now().account.unwrap_or(0);
             let count = sessions::news();
@@ -391,10 +401,9 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             }
             if since.is_some() && on(Kind::Friends) && friends_at.is_none_or(|t| t.elapsed() > FRIENDS_EVERY) {
                 friends_at = Some(Instant::now());
-                let list = friends.news(steam.root(), account, win::now());
-                if !list.is_empty() {
-                    sent::with(|s| s.add(sent::What::Friends(list.len()), Held::Friends(list.clone())));
-                    out.push(json!({ "t": "friends", "list": list }));
+                if let Some((message, list)) = friends.part(steam.root(), account, win::now()) {
+                    sent::with(|s| s.add(sent::What::Friends(list.len()), Held::Friends(list)));
+                    out.push(message);
                 }
             }
             if opened.is_some() && steam.now().playing != opened {
@@ -439,10 +448,6 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
 fn now(steam: &Steam, ours: bool, playing: Option<u32>) -> Value {
     let n = steam.now();
     json!({ "t": "steam", "running": ours, "steamid": if ours { n.steamid() } else { None }, "playing": if ours { playing } else { None } })
-}
-fn games(steam: &Steam) -> Value {
-    let l = steam.library();
-    json!({ "t": "games", "lic": l.licences, "list": l.games.iter().map(|g| json!([g.appid, g.minutes, g.last, g.lately])).collect::<Vec<_>>() })
 }
 fn session(s: &Session) -> Value {
     match s.spent {

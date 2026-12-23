@@ -73,22 +73,19 @@ pub fn rows(l: &Line, s: &Sent) -> Vec<Row> {
     let me = s.me.iter().map(|m| fact("Your Steam ID", m.clone()));
     let game = |a: u32| [fact("Game", s.name(a)), fact("Its number on Steam", a.to_string())];
     match (&l.held, &l.what) {
-        (Held::Games(all, licences), what) => {
-            let changed: HashSet<u32> = if let What::Playtime(_, c) = what { c.iter().map(|c| c.0).collect() } else { HashSet::new() };
+        (Held::Games(all, licences, gone), what) => {
+            let title = if matches!(what, What::Playtime(_, c) if c.is_empty()) { "All games" } else { "Changed since the last time" };
             let mut all: Vec<&Game> = all.iter().collect();
             all.sort_by_key(|g| std::cmp::Reverse(g.last));
-            let (new, old): (Vec<&Game>, Vec<_>) = all.into_iter().partition(|g| changed.contains(&g.appid));
-            let mut out = Vec::new();
-            for (title, some) in [("Changed since the last time", &new), (if new.is_empty() { "All games" } else { "All other games" }, &old)] {
-                if !some.is_empty() {
-                    out.push(Head(format!("{title}: {}", thousands(some.len() as u64))));
-                }
-                out.extend(some.iter().map(|g| {
-                    let lately = if g.lately > 0 { format!("{} in the last 2 weeks", hours(g.lately)) } else { String::new() };
-                    let last = if g.last > 0 { format!("Last played {}", day(g.last)) } else { String::new() };
-                    Fact(s.name(g.appid), hours(g.minutes), join([last, lately]))
-                }));
-            }
+            let head = |title: &str, n: usize| (n > 0).then(|| Head(format!("{title}: {}", thousands(n as u64))));
+            let mut out: Vec<Row> = head(title, all.len()).into_iter().collect();
+            out.extend(all.iter().map(|g| {
+                let lately = if g.lately > 0 { format!("{} in the last 2 weeks", hours(g.lately)) } else { String::new() };
+                let last = if g.last > 0 { format!("Last played {}", day(g.last)) } else { String::new() };
+                Fact(s.name(g.appid), hours(g.minutes), join([last, lately]))
+            }));
+            out.extend(head("Not in your Steam list any more", gone.len()));
+            out.extend(gone.iter().map(|a| fact(s.name(*a), "")));
             out.extend([Head("Also sent".into()), Fact("Size of Steam's licence file".into(), format!("{} bytes", thousands(*licences)), "Another size means a game was added".into())]);
             out
         }
@@ -148,7 +145,7 @@ pub fn learn(l: &Line) {
     let root = steam.root();
     let of = |list: &[Value], i: usize| list.iter().filter_map(|v| v[i].as_u64()).map(|a| a as u32).collect::<HashSet<u32>>();
     let mut apps: HashSet<u32> = match (&l.held, &l.what) {
-        (Held::Games(g, _), _) => g.iter().map(|g| g.appid).collect(),
+        (Held::Games(g, _, gone), _) => g.iter().map(|g| g.appid).chain(gone.iter().copied()).collect(),
         (Held::Achievements(a), _) => a.iter().map(|a| a.appid).collect(),
         (Held::Sessions(p), _) => p.iter().map(|p| p.app).collect(),
         (Held::Facts(f), _) => of(f, 0),
@@ -180,7 +177,8 @@ pub fn learn(l: &Line) {
 mod tests {
     use super::*;
     use crate::sessions::{Session, Spent};
-    use crate::steam::{Achievements, Library};
+    use crate::news::Part;
+    use crate::steam::Achievements;
     use serde_json::json;
 
     #[test]
@@ -189,16 +187,16 @@ mod tests {
         s.me = Some("76561197960265729".into());
         s.named(620, "Portal 2");
         let game = |appid, minutes| Game { appid, minutes, last: 1_700_000_000 + minutes, lately: minutes / 2 };
-        let mut l = Library { games: vec![game(620, 90), game(400, 0)], licences: 1234 };
-        s.library(&l);
-        l.games[0] = game(620, 120);
-        s.library(&l);
+        let part = |games, all, gone| Part { message: Value::Null, all, games, gone, same: false };
+        s.library(&part(vec![game(620, 90)], true, vec![]), 1234);
+        assert_eq!(rows(&s.lines[0], &s)[0], Head("All games: 1".into()));
+        s.library(&part(vec![game(620, 120)], false, vec![400]), 1234);
         let last = |s: &Sent| rows(&s.lines[0], s);
         let is = |a: &str, b: &str, c: &str| Fact(a.into(), b.into(), c.into());
         let day = day(1_700_000_120);
         assert_eq!(last(&s), [
             Head("Changed since the last time: 1".into()), is("Portal 2", "2.0 h", &format!("Last played {day} · 60 min in the last 2 weeks").replace("60 min", "1.0 h")),
-            Head("All other games: 1".into()), is("App 400", "0 min", &format!("Last played {day}")),
+            Head("Not in your Steam list any more: 1".into()), is("App 400", "", ""),
             Head("Also sent".into()), is("Size of Steam's licence file", "1,234 bytes", "Another size means a game was added"),
         ]);
         s.plays(Some(620));
