@@ -42,7 +42,7 @@ jobs:
           if (-not (Get-ItemProperty $run)."Vidyagaems Helper") { throw "doesn't start with Windows" }
           $p = Start-Process "$dir\vidyagaems-helper.exe" "--quiet" -PassThru; Start-Sleep 5
           if ($p.HasExited) { throw "it stopped" }
-          Start-Process $setup "/S /update" -Wait; Start-Sleep 5
+          (Start-Process $setup "/S /update" -PassThru).WaitForExit(); Start-Sleep 5 # -Wait would wait for the helper it starts too
           if (-not $p.HasExited) { throw "the old one still runs after an update" }
           $p = Get-Process vidyagaems-helper -ErrorAction SilentlyContinue
           if (-not $p) { throw "it didn't come back after an update" }
