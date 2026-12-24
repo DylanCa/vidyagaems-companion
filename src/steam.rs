@@ -4,6 +4,7 @@
 //   playtime   userdata\<account>\config\localconfig.vdf: minutes and last played, for each game
 //   unlocks    appcache\stats\UserGameStatsSchema_<app>.bin: which bit of which number is which achievement
 //              appcache\stats\UserGameStats_<account>_<app>.bin: those numbers, and when each bit was set
+//   who        config\loginusers.vdf: the name of who is signed in, and config\avatarcache\<SteamID>.png, only while pairing
 //   sessions, a game's facts and friends' activity: sessions.rs and library.rs
 //   licensecache is never read, only its size: another size means a game was added
 // Steam brings an account's achievements in a game up to date when the game starts here. So a game last played on another PC
@@ -256,6 +257,26 @@ pub fn friend_names(root: &Path, account: u32) -> Vec<(String, String)> {
     friends.iter().filter_map(|(id, f)| Some(((STEAMID64_BASE + id.parse::<u32>().ok()? as u64).to_string(), f.get("name")?.str()?.to_string()))).collect()
 }
 
+/// Who uses Steam here, to compare with the site while pairing
+#[derive(Debug, Clone, PartialEq)]
+pub struct Who {
+    pub steamid: String,
+    pub name: String,
+    pub avatar: PathBuf,
+}
+/// Who is signed in, or was last
+pub fn who() -> Option<Who> {
+    let reg = win::steam_registry();
+    who_in(&reg.path, if reg.running { reg.account } else { 0 })
+}
+fn who_in(root: &Path, account: u32) -> Option<Who> {
+    let config = root.join("config");
+    let tree = vdf::parse_text(&String::from_utf8_lossy(&std::fs::read(config.join("loginusers.vdf")).ok()?));
+    let now = (STEAMID64_BASE + account as u64).to_string();
+    let (steamid, user) = tree.get("users")?.entries().iter().find(|(id, u)| if account != 0 { *id == now } else { u.get("MostRecent").and_then(Node::str) == Some("1") })?;
+    Some(Who { steamid: steamid.clone(), name: user.get("PersonaName")?.str()?.into(), avatar: config.join("avatarcache").join(format!("{steamid}.png")) })
+}
+
 /// One achievement: which number, which bit of it, its name in Steam's API
 type Schema = Vec<(String, u32, String)>;
 
@@ -354,6 +375,18 @@ mod tests {
         assert_eq!(s.achievements(620), Some(Achievements { appid: 620, total: 2, unlocked: vec!["LAST".into()], at: vec![1_700_000_000] }));
         assert_eq!(s.achievements(400), None);
         assert_eq!(s.see(Now { account: Some(7), playing: None }), Changes::default());
+    }
+
+    #[test]
+    fn knows_who_is_signed_in_or_was_last() {
+        let root = std::env::temp_dir().join(format!("vg-helper-who-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        assert_eq!(who_in(&root, 7), None);
+        let user = |account: u64, name: &str, last: &str| format!(r#""{}" {{ "AccountName" "x" "PersonaName" "{name}" "mostrecent" "{last}" }}"#, STEAMID64_BASE + account);
+        std::fs::write(root.join("config/loginusers.vdf"), format!(r#""users" {{ {} {} }}"#, user(7, "Ann", "0"), user(8, "Bob", "1"))).unwrap();
+        let name = |account| who_in(&root, account).map(|w| w.name);
+        assert_eq!([name(7), name(0), name(9)], [Some("Ann".into()), Some("Bob".into()), None]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
