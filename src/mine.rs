@@ -18,11 +18,11 @@ const NEAR: u64 = 60;
 const DAY: u64 = 86400;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Unlock {
-    pub app: u32,
-    pub name: String,
+struct Unlock {
+    app: u32,
+    name: String,
     /// Unix time, 0: not known
-    pub at: u64,
+    at: u64,
 }
 #[derive(Default)]
 pub struct Mine {
@@ -31,9 +31,9 @@ pub struct Mine {
     /// Another number when something changed
     pub count: u32,
     /// Both from new to old
-    pub unlocks: Vec<Unlock>,
-    pub sessions: Vec<Session>,
-    pub games: Vec<Game>,
+    unlocks: Vec<Unlock>,
+    sessions: Vec<Session>,
+    games: Vec<Game>,
     /// Unlocked and total
     pub progress: HashMap<u32, (usize, usize)>,
     /// The game that runs, as a session that isn't over
