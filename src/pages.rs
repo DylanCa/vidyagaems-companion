@@ -1,10 +1,10 @@
-// The pages of the window that show things: Home, and those with a list that scrolls. tray.rs has the window itself.
-use crate::lang::{thousands, tr};
+// The pages of the window that show things: Home, and the lists that scroll, there and in what it opens. tray.rs has the window itself.
+use crate::lang::tr;
 use crate::details::{self, long, Dot, Row, To};
 use crate::draw::{self, colour, rect, Canvas, Fill};
 use crate::look::Look;
 use crate::{keep, mine, traffic};
-use crate::sent::{self, hours, Line};
+use crate::sent::{self, Line};
 use crate::tray::{BOLD, BUTTON, SMALL, TEXT, TITLE_FONT};
 use crate::win;
 use windows_sys::Win32::Foundation::RECT;
@@ -13,22 +13,15 @@ use windows_sys::Win32::Graphics::Gdi::*;
 type Fonts = [HFONT; 6];
 type Px<'a> = &'a dyn Fn(i32) -> i32;
 
-/// The tabs of the window, and how wide each is
-pub const TABS: [(&str, i32); 4] = [("Home", 72), ("Sessions", 90), ("Achievements", 124), ("Log", 66)];
-pub const HOME: usize = 0;
-pub const ACHIEVEMENTS: usize = 2;
-const LOG: usize = 3;
-
 /// What a list shows
 #[derive(Clone)]
 pub enum Of {
-    /// A tab
-    Tab(usize),
+    /// What was sent, on Home
+    Log,
     /// A line of the log
     Line(Line),
     /// The game, and when it began
     Session(u32, u64),
-    Stats,
     /// How much data went out and in
     DataUse,
 }
@@ -62,19 +55,14 @@ impl View {
     fn fill(&mut self, stamp: (u32, u32, u64)) {
         let (now, before) = (win::now(), self.rows.len());
         (self.title, self.under, self.rows) = match &self.of {
-            Of::Tab(LOG) => Default::default(),
-            Of::Tab(t) => mine::with(|m| (String::new(), String::new(), if *t == ACHIEVEMENTS { m.unlock_rows(now) } else { m.session_rows(now) })),
+            Of::Log => sent::with(|s| (String::new(), String::new(), details::log(s))),
             Of::Session(app, start) => mine::with(|m| m.recap(*app, *start, now)),
-            Of::Stats => (tr!("Stats").into(), tr!("From Steam's files on this PC").into(), mine::with(|m| m.stat_rows(now))),
             Of::DataUse => (tr!("Data use").into(), tr!("Counted on this PC since {0}", traffic::said().since), traffic::rows()),
             Of::Line(l) => sent::with(|s| {
                 let under = if l.times > 1 { tr!("Sent at {0}, {1} times", l.at, l.times) } else { tr!("Sent at {0}", l.at) };
                 (s.say(&l.what), under, details::rows(l, s))
             }),
         };
-        if let Of::Tab(LOG) = self.of {
-            self.rows = sent::with(|s| details::log(s));
-        }
         if self.rows.len() != before {
             self.on = None;
         }
@@ -85,7 +73,7 @@ impl View {
     /// Where it is in the window
     pub fn area(&self) -> [i32; 4] {
         match self.of {
-            Of::Tab(_) => [14, 100, 352, 416 + room()],
+            Of::Log => [14, 168, 352, 266],
             _ => [14, 58, 352, 458 + room()],
         }
     }
@@ -155,7 +143,6 @@ impl View {
     pub fn open(&self) -> Option<Of> {
         Some(match self.opens(self.on?)? {
             To::Line(id) => Of::Line(sent::with(|s| s.lines.iter().find(|l| l.id == id).cloned())?),
-            To::Session(app, start) => Of::Session(app, start),
             To::Nowhere => return None,
         })
     }
@@ -171,10 +158,8 @@ impl View {
         look.card(c, at(x, y, w, h), px);
         if self.rows.is_empty() {
             let says = match self.of {
-                Of::Tab(LOG) => if keep::sends() { tr!("Nothing yet") } else { tr!("Sending is off in Settings, under Data") },
+                Of::Log => if keep::sends() { tr!("Nothing yet") } else { tr!("Sending is off in Settings, under Data") },
                 _ if !mine::with(|m| m.ready) => tr!("Reading Steam's files…"),
-                Of::Tab(ACHIEVEMENTS) => tr!("No achievements on this PC yet"),
-                Of::Tab(_) => tr!("No sessions on this PC yet"),
                 _ => tr!("Nothing to show"),
             };
             draw::text(c.dc, fonts[TEXT], muted, at(x, y, w, h), DT_CENTER, says);
@@ -246,9 +231,7 @@ unsafe fn arrow(c: &mut Canvas, look: &Look, px: Px, x: i32, y: i32) {
 
 // ---------- Home ----------
 /// Its cards that open something: where they are
-pub const LATEST: [i32; 4] = [14, 100, 352, 72];
-pub const WEEK: [i32; 4] = [14, 246, 352, 124];
-pub const UNLOCKED: [i32; 4] = [14, 380, 352, 54];
+pub const LATEST: [i32; 4] = [14, 58, 352, 72];
 pub const DATA_USE: [i32; 4] = [14, 444, 352, 72];
 /// The window is this much higher for that last one
 pub fn room() -> i32 {
@@ -256,12 +239,12 @@ pub fn room() -> i32 {
 }
 
 /// For screen readers, in the order above
-pub fn home_says() -> [String; 4] {
+pub fn home_says() -> [String; 2] {
     let t = traffic::said();
     let data = tr!("Data use: {0} sent and {1} received, {2} today", t.sent, t.got, t.today);
     mine::with(|m| {
         let latest = m.latest().map_or(tr!("No sessions yet").into(), |s| tr!("{0}: {1}", if m.playing.is_some() { tr!("Now playing") } else { tr!("Last session") }, sent::with(|n| n.name(s.app))));
-        [latest, tr!("Last 7 days: {0}. Stats", long(m.week(win::now()).iter().map(|d| d.1).sum())), m.unlocks.first().map_or(tr!("No achievements yet").into(), |u| tr!("Latest achievement: {0}", u.name)), data]
+        [latest, data]
     })
 }
 
@@ -292,38 +275,8 @@ pub unsafe fn home(c: &mut Canvas, look: &Look, px: Px, fonts: Fonts) {
         if m.latest().is_some() {
             arrow(c, look, px, px(x + w - 17), px(y + 17));
         }
-
-        let sum = |of: fn(&crate::steam::Game) -> u64| if m.ready { hours(m.games.iter().map(of).sum()) } else { "–".into() };
-        let tiles = [(tr!("Games played"), if m.ready { thousands(m.games.len() as u64) } else { "–".into() }), (tr!("Played in all"), sum(|g| g.minutes)), (tr!("Last 2 weeks"), sum(|g| g.lately))];
-        for (i, (name, v)) in tiles.into_iter().enumerate() {
-            let x = 14 + i as i32 * 121;
-            look.card(c, at(x, 182, 110, 54), px);
-            draw::text(c.dc, fonts[BOLD], text, at(x + 12, 190, 90, 20), DT_LEFT, &v);
-            draw::text(c.dc, fonts[SMALL], muted, at(x + 12, 210, 94, 17), DT_LEFT, name);
-        }
-
-        let [x, y, w, h] = WEEK;
-        look.card(c, at(x, y, w, h), px);
-        let week = m.week(now);
-        draw::text(c.dc, fonts[TITLE_FONT], text, at(x + 14, y + 8, 200, 20), DT_LEFT, tr!("Last 7 days"));
-        draw::text(c.dc, fonts[TEXT], muted, at(x + 194, y + 8, 130, 20), DT_RIGHT, &long(week.iter().map(|d| d.1).sum()));
-        arrow(c, look, px, px(x + w - 17), px(y + 18));
-        let most = week.iter().map(|d| d.1).max().unwrap_or(0).max(3600);
-        for (i, (day, n)) in week.into_iter().enumerate() {
-            let x = x + 14 + i as i32 * 47;
-            let high = if n > 0 { (n * 58 / most).max(4) as i32 } else { 2 };
-            bar(c, at(x + 6, y + 96 - high, 30, high), if n == 0 { look.track } else { look.accent });
-            draw::text(c.dc, fonts[SMALL], if i == 6 { text } else { muted }, at(x, y + 100, 42, 17), DT_CENTER, day);
-        }
-
-        let [x, y, w, h] = UNLOCKED;
-        look.card(c, at(x, y, w, h), px);
-        draw::text(c.dc, fonts[SMALL], muted, at(x + 14, y + 8, 304, 17), DT_LEFT, &m.unlocks.first().map_or(tr!("Latest achievement").into(), |u| tr!("Latest achievement · {0}", sent::with(|n| n.name(u.app)))));
-        let first = m.unlocks.first();
-        draw::text(c.dc, fonts[BOLD], text, at(x + 14, y + 26, 240, 20), DT_LEFT, first.map_or(tr!("None on this PC yet"), |u| &u.name));
-        draw::text(c.dc, fonts[TEXT], muted, at(x + 238, y + 26, 100, 20), DT_RIGHT, &first.map_or(String::new(), |u| mine::day(u.at, now)));
-        arrow(c, look, px, px(x + w - 17), px(y + 17));
     });
+    draw::text(c.dc, fonts[TITLE_FONT], text, at(18, 140, 330, 22), DT_LEFT, tr!("Sent to the site"));
     if !traffic::shown() {
         return;
     }
@@ -363,16 +316,15 @@ mod tests {
 
     #[test]
     fn goes_through_a_list() {
-        assert_eq!(TABS.iter().map(|t| t.1).sum::<i32>(), 352);
         let mut v = View::new(Of::Session(1, 1));
         let link = |to| Row::Link { dot: None, left: "a".into(), right: String::new(), under: String::new(), to };
-        v.rows = vec![Row::Head("x".into()), link(To::Session(5, 6)), link(To::Nowhere)];
+        v.rows = vec![Row::Head("x".into()), link(To::Line(5)), link(To::Nowhere)];
         v.rows.extend((0..40).map(|_| details::fact("a", "b")));
-        v.rows.push(link(To::Session(7, 8)));
+        v.rows.push(link(To::Line(7)));
         let top = v.area()[1];
         assert_eq!((v.row_at(top + 10), v.row_at(top + 40), v.row_at(top + 75), v.row_at(5)), (None, Some(1), None, None));
         assert!(v.bar().is_some() && v.step(true) && v.step(true) && !v.step(true));
-        assert!(matches!(v.open(), Some(Of::Session(7, 8))) && v.top > 700);
+        assert!(v.opens(v.on.unwrap()) == Some(To::Line(7)) && v.top > 700);
         assert_eq!(v.row_at(top + v.area()[3] - 20), v.on);
         assert!(v.step(false) && v.top == 0);
         assert_eq!((v.dragged(0), v.dragged(9999)), (0, v.all() - v.area()[3]));
