@@ -500,7 +500,7 @@ unsafe fn tray(hwnd: HWND, what: NOTIFY_ICON_MESSAGE) {
 /// The window, as things are now
 unsafe fn update(hwnd: HWND) {
     let (text, code) = match now() {
-        Status::Code(Some(c)) => (tr!("Open the site to pair this PC, or type this\ncode there, in Settings › Account:"), c),
+        Status::Code(Some(c)) => (tr!("Click Open the site, then Yes.\nOnly if it asks for a code:"), c),
         Status::Code(None) | Status::Connecting => (tr!("Getting a code…"), String::new()),
         _ => (tr!("Can't reach the site. Trying again soon."), String::new()),
     };
