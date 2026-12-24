@@ -7,7 +7,7 @@ use crate::lang::{self, tr};
 use crate::link::{self, Ask, Status};
 use crate::draw::{self, colour, rect, Canvas, Fill, Rgb};
 use crate::look::{self, Corners, Look};
-use crate::pages::{self, Of, View, HOME};
+use crate::pages::{self, Of, View};
 use crate::win::{self, wide};
 use crate::settings::{self, ROWS, TABS};
 use crate::{details, keep, mine, keys, overlay, traffic, update};
@@ -67,8 +67,8 @@ pub const OVERLAY_BARE: usize = 24;
 pub const OVERLAY_SOUND: usize = 25;
 pub const OVERLAY_BIG: usize = 26;
 pub const OVERLAY_SIZE: usize = 30; // and the next ones, as in keep::SIZES
-const PAGES: usize = 90; // and the next ones, as in pages::TABS
-const CARDS: usize = 100; // and the next ones: the cards of Home that open something
+const LATEST: usize = 100; // the cards of Home that open something
+const DATA_USE: usize = 101;
 pub const LANGUAGES: usize = 120; // and the next ones, as in keep::LANGUAGES
 pub const LISTS: usize = 200; // and the next ones: rows with a choice on the settings page
 
@@ -96,8 +96,7 @@ struct App {
     buttons: [HWND; BUTTONS.len()],
     tabs: [HWND; TABS.len()],
     rows: [HWND; ROWS.len()],
-    pages: [HWND; pages::TABS.len()],
-    cards: [HWND; 4],
+    cards: [HWND; 2],
     choices: [HWND; settings::CHOICES],
     icons: [HICON; 2],
     taskbar: u32, // said when Explorer starts again: the icon is gone then
@@ -113,8 +112,6 @@ pub enum Page {
     /// Not paired: the code
     Code,
     Home,
-    /// Another tab
-    List,
     Settings,
     /// Of what was opened in one of those
     Details,
@@ -129,8 +126,8 @@ pub const BUTTONS: [(usize, &str, &[Page], [i32; 4]); 9] = [
     (CHECK, "", &[Code], [14, 270, 352, 28]), // update.rs says what
     (CHECK, "", &[Home, Settings], [14, 490, 352, 28]),
     (BACK_TO, "Back", &[Settings, Details], [12, 13, 28, 28]),
-    (GEAR, "Settings", &[Code, Home, List], [306, 13, 28, 28]),
-    (ESC, "Close", &[Code, Home, List, Settings, Details], [338, 13, 28, 28]),
+    (GEAR, "Settings", &[Code, Home], [306, 13, 28, 28]),
+    (ESC, "Close", &[Code, Home, Settings, Details], [338, 13, 28, 28]),
 ];
 
 thread_local! {
@@ -142,10 +139,9 @@ thread_local! {
     static ROOM: Cell<i32> = const { Cell::new(0) };
     /// The tab of the settings page, while that one is open
     static TAB_ON: Cell<Option<usize>> = const { Cell::new(None) };
-    static PAGE_ON: Cell<usize> = const { Cell::new(HOME) };
-    /// The list of the tab, unless that's Home
-    static LISTED: RefCell<Option<View>> = const { RefCell::new(None) };
-    /// What was opened, over the tab
+    /// What was sent, on Home
+    static LOG: RefCell<Option<View>> = const { RefCell::new(None) };
+    /// What was opened, over Home
     static OPENED: RefCell<Option<View>> = const { RefCell::new(None) };
     /// A recap opened by itself: since when the mouse isn't on it
     static PASSING: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -176,13 +172,13 @@ fn paired() -> bool {
 }
 
 fn page() -> Page {
-    if TAB_ON.get().is_some() { Settings } else if !paired() { Code } else if OPENED.with_borrow(|o| o.is_some()) { Details } else if PAGE_ON.get() == HOME { Home } else { List }
+    if TAB_ON.get().is_some() { Settings } else if !paired() { Code } else if OPENED.with_borrow(|o| o.is_some()) { Details } else { Home }
 }
 /// The list that shows now, if one does
 fn view<R>(f: impl FnOnce(&mut View) -> R) -> Option<R> {
     match page() {
         Details => OPENED.with_borrow_mut(|v| v.as_mut().map(f)),
-        List => LISTED.with_borrow_mut(|v| v.as_mut().map(f)),
+        Home => LOG.with_borrow_mut(|v| Some(f(v.get_or_insert_with(|| View::new(Of::Log))))),
         _ => None,
     }
 }
@@ -230,13 +226,12 @@ pub fn start(asks: Sender<Ask>, checks: Sender<()>) -> isize {
             buttons: BUTTONS.map(|(id, label, ..)| child("BUTTON", WS_TABSTOP | BS_OWNERDRAW as u32, id, label)),
             tabs: std::array::from_fn(|i| child("BUTTON", WS_TABSTOP | BS_OWNERDRAW as u32, TAB + i, TABS[i])),
             rows: ROWS.map(|r| child("BUTTON", WS_TABSTOP | BS_OWNERDRAW as u32, r.id, r.label)),
-            pages: std::array::from_fn(|i| child("BUTTON", WS_TABSTOP | BS_OWNERDRAW as u32, PAGES + i, pages::TABS[i].0)),
-            cards: std::array::from_fn(|i| child("BUTTON", WS_TABSTOP | BS_OWNERDRAW as u32, CARDS + i, "")),
+            cards: std::array::from_fn(|i| child("BUTTON", WS_TABSTOP | BS_OWNERDRAW as u32, LATEST + i, "")),
             choices: settings::choices().map(|c| child("BUTTON", WS_TABSTOP | BS_OWNERDRAW as u32, c.0, c.1)).collect::<Vec<_>>().try_into().unwrap(),
             icons: [null_mut(); 2],
             taskbar: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
         };
-        for b in app.buttons.into_iter().chain(app.tabs).chain(app.rows).chain(app.pages).chain(app.cards).chain(app.choices) {
+        for b in app.buttons.into_iter().chain(app.tabs).chain(app.rows).chain(app.cards).chain(app.choices) {
             SetWindowSubclass(b, Some(hovered), 1, 0);
         }
         APP.set(Some(app));
@@ -263,19 +258,14 @@ unsafe fn layout(hwnd: HWND) {
         MoveWindow(a.text, px(14), px(62), px(352), px(40), 1);
         MoveWindow(a.code, px(14), px(110), px(352), px(60), 1);
         for (h, (.., on, [x, y, w, hh])) in a.buttons.iter().zip(BUTTONS) {
-            let y = if on.contains(&Home) && y > pages::UNLOCKED[1] { y + pages::room() } else { y };
+            let y = if on.contains(&Home) && y > pages::LATEST[1] { y + pages::room() } else { y };
             MoveWindow(*h, px(x), px(y), px(w), px(hh), 1);
         }
         let wide = 352 / TABS.len() as i32;
         for (i, h) in a.tabs.iter().enumerate() {
             MoveWindow(*h, px(14 + i as i32 * wide), px(58), px(wide), px(32), 1);
         }
-        let mut x = 14;
-        for (h, (_, wide)) in a.pages.iter().zip(pages::TABS) {
-            MoveWindow(*h, px(x), px(58), px(wide), px(32), 1);
-            x += wide;
-        }
-        for (h, [x, y, w, hh]) in a.cards.iter().zip([pages::LATEST, pages::WEEK, pages::UNLOCKED, pages::DATA_USE]) {
+        for (h, [x, y, w, hh]) in a.cards.iter().zip([pages::LATEST, pages::DATA_USE]) {
             MoveWindow(*h, px(x), px(y), px(w), px(hh), 1);
         }
     });
@@ -516,7 +506,7 @@ unsafe fn update(hwnd: HWND) {
     };
     let page = page();
     view(|v| v.refresh());
-    let Some((texts, buttons, tabs, all, tops, cards, choices)) = APP.with_borrow(|a| a.as_ref().map(|a| ([a.text, a.code], a.buttons, a.tabs, a.rows, a.pages, a.cards, a.choices))) else { return };
+    let Some((texts, buttons, tabs, all, cards, choices)) = APP.with_borrow(|a| a.as_ref().map(|a| ([a.text, a.code], a.buttons, a.tabs, a.rows, a.cards, a.choices))) else { return };
     let visible = |h: HWND, yes: bool| ShowWindow(h, if yes { SW_SHOWNA } else { SW_HIDE });
     SetWindowTextW(texts[0], wide(text).as_ptr());
     SetWindowTextW(texts[1], wide(&code).as_ptr());
@@ -559,14 +549,10 @@ unsafe fn update(hwnd: HWND) {
         }
         visible(h, page == Settings && place.is_some());
     }
-    for (h, (label, _)) in tops.into_iter().zip(pages::TABS) {
-        SetWindowTextW(h, wide(lang::of(label)).as_ptr());
-        visible(h, matches!(page, Home | List));
-    }
-    let said: [String; 4] = if page == Home { pages::home_says() } else { Default::default() };
+    let said: [String; 2] = if page == Home { pages::home_says() } else { Default::default() };
     for (h, said) in cards.into_iter().zip(said) {
         SetWindowTextW(h, wide(&said).as_ptr());
-        visible(h, page == Home && (GetDlgCtrlID(h) as usize != CARDS + 3 || traffic::shown()));
+        visible(h, page == Home && (GetDlgCtrlID(h) as usize != DATA_USE || traffic::shown()));
     }
     // For screen readers: a row says what it's set to
     for h in buttons.into_iter().chain(all) {
@@ -645,10 +631,7 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
         draw::lines(c.dc, fonts[SMALL], muted, at(22, 227, 336, 34), 2, tr!("It sends what you play and what your friends do on Steam. Choose what in Settings, under Data."));
         return;
     }
-    c.round(at(14, 58, 352, 32), px(look.ctl()) as f32, Fill { colour: look.text, top: 0.07, low: 0.07 });
-    if page == Home {
-        return pages::home(c, look, px, fonts);
-    }
+    pages::home(c, look, px, fonts);
     view(|v| v.paint(c, look, px, fonts));
 }
 
@@ -729,14 +712,7 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
                 let name = settings::choices().find(|c| c.0 == id).map_or("", |c| lang::of(c.1));
                 draw::text(c.dc, fonts[BUTTON], if on { colour(look.on_accent()) } else if hover && !off { text } else { muted }, r, DT_CENTER, name);
             }
-            _ if (PAGES..PAGES + pages::TABS.len()).contains(&id) => {
-                let on = PAGE_ON.get() == id - PAGES;
-                if on {
-                    c.round(inside(px(3), px(3)), px((look.ctl() - 2).max(2)) as f32, Fill::solid(look.accent));
-                }
-                draw::text(c.dc, fonts[BUTTON], if on { colour(look.on_accent()) } else if hover { text } else { muted }, r, DT_CENTER, lang::of(pages::TABS[id - PAGES].0));
-            }
-            _ if (CARDS..CARDS + 4).contains(&id) => c.round(r, px(look.radius()) as f32, veil(lit / 2.0)),
+            LATEST | DATA_USE => c.round(r, px(look.radius()) as f32, veil(lit / 2.0)),
             CHECK => {
                 c.round(r, round, veil(lit / 2.0));
                 draw::text(c.dc, fonts[SMALL], if hover { text } else { muted }, inside(px(6), 0), DT_CENTER, &format!("{} · {says}", env!("CARGO_PKG_VERSION")));
@@ -795,7 +771,7 @@ unsafe fn open_window(hwnd: HWND) {
     if IsWindowVisible(hwnd) == 0 {
         TAB_ON.set(None);
         OPENED.set(None);
-        PAGE_ON.set(HOME);
+        LOG.set(None); // from the top again
     }
     update(hwnd);
     ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -866,19 +842,12 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             TAB_ON.set(Some(id - TAB));
             update(hwnd);
         }
-        _ if (PAGES..PAGES + pages::TABS.len()).contains(&id) => {
-            PAGE_ON.set(id - PAGES);
-            LISTED.set((id - PAGES != HOME).then(|| View::new(Of::Tab(id - PAGES))));
-            update(hwnd);
-        }
-        CARDS => {
+        LATEST => {
             if let Some((app, start)) = mine::with(|m| m.latest().map(|s| (s.app, s.start))) {
                 open_view(hwnd, Of::Session(app, start));
             }
         }
-        _ if id == CARDS + 1 => open_view(hwnd, Of::Stats),
-        _ if id == CARDS + 2 => chosen(hwnd, PAGES + pages::ACHIEVEMENTS),
-        _ if id == CARDS + 3 => open_view(hwnd, Of::DataUse),
+        DATA_USE => open_view(hwnd, Of::DataUse),
         OPEN => open_window(hwnd),
         UNPAIR if !sure => {
             UNPAIRING.set(Some(Instant::now()));
@@ -1001,7 +970,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                     PASSING.set(None);
                     ShowWindow(hwnd, SW_HIDE);
                 }
-            } else if IsIconic(hwnd) == 0 && matches!(page(), Home | List | Details) || UNPAIRING.get().is_some() && !unpairing() {
+            } else if IsIconic(hwnd) == 0 && matches!(page(), Home | Details) || UNPAIRING.get().is_some() && !unpairing() {
                 UNPAIRING.set(None);
                 update(hwnd);
             }

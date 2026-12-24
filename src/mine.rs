@@ -1,7 +1,7 @@
-// What this PC knows about your games, for our window only: your achievements, play sessions and hours, from Steam's own
+// What this PC knows about your last session, for our window only: how long, what you unlocked, the game so far, from Steam's own
 // files. None of it needs the site, and nothing is sent from here (that's link.rs). Read while the window shows and when a game closes.
 use crate::lang::{self, tr};
-use crate::details::{fact, long, Row, To};
+use crate::details::{fact, long, Row};
 use crate::sent::{self, hours};
 use crate::sessions::{self, Session};
 use crate::steam::{self, Game, Steam, STEAMID64_BASE};
@@ -18,11 +18,11 @@ const NEAR: u64 = 60;
 const DAY: u64 = 86400;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Unlock {
-    pub app: u32,
-    pub name: String,
+struct Unlock {
+    app: u32,
+    name: String,
     /// Unix time, 0: not known
-    pub at: u64,
+    at: u64,
 }
 #[derive(Default)]
 pub struct Mine {
@@ -31,9 +31,9 @@ pub struct Mine {
     /// Another number when something changed
     pub count: u32,
     /// Both from new to old
-    pub unlocks: Vec<Unlock>,
-    pub sessions: Vec<Session>,
-    pub games: Vec<Game>,
+    unlocks: Vec<Unlock>,
+    sessions: Vec<Session>,
+    games: Vec<Game>,
     /// Unlocked and total
     pub progress: HashMap<u32, (usize, usize)>,
     /// The game that runs, as a session that isn't over
@@ -164,9 +164,6 @@ fn from_to(s: &Session) -> String {
 pub fn achievements(n: usize) -> String {
     if lang::one(n as u64) { tr!("{0} achievement", n) } else { tr!("{0} achievements", n) }
 }
-fn played(all: &[&Session]) -> u64 {
-    all.iter().map(|s| s.end - s.start).sum()
-}
 
 impl Mine {
     fn unlocked_in(&self, s: &Session) -> Vec<&Unlock> {
@@ -180,34 +177,6 @@ impl Mine {
         self.playing.as_ref().or(self.sessions.first())
     }
 
-    /// The tab "Sessions", by day
-    pub fn session_rows(&self, now: u64) -> Vec<Row> {
-        let mut out = Vec::new();
-        let row = |s: &Session, right: String| {
-            let got = self.unlocked_in(s).len();
-            let under = if got > 0 { format!("{} · {}", from_to(s), achievements(got)) } else { from_to(s) };
-            Row::Link { dot: None, left: name(s.app), right, under, to: To::Session(s.app, s.start) }
-        };
-        if let Some(s) = &self.playing {
-            out.push(Row::Head(tr!("Playing now").into()));
-            out.push(row(s, long(s.end - s.start)));
-        }
-        for some in self.sessions.chunk_by(|a, b| win::local(a.start) / DAY == win::local(b.start) / DAY) {
-            out.push(Row::Head(format!("{} · {}", day(some[0].start, now), long(played(&some.iter().collect::<Vec<_>>())))));
-            out.extend(some.iter().map(|s| row(s, long(s.end - s.start))));
-        }
-        out
-    }
-    /// The tab "Achievements", by day
-    pub fn unlock_rows(&self, now: u64) -> Vec<Row> {
-        let mut out = Vec::new();
-        for some in self.unlocks.chunk_by(|a, b| win::local(a.at) / DAY == win::local(b.at) / DAY) {
-            let known = some[0].at > 0;
-            out.push(Row::Head(if some.len() > 1 { format!("{} · {}", day(some[0].at, now), some.len()) } else { day(some[0].at, now) }));
-            out.extend(some.iter().map(|u| Row::Fact(u.name.clone(), if known { win::date(u.at).1 } else { String::new() }, name(u.app))));
-        }
-        out
-    }
     /// A session's title, when it was, and all of it
     pub fn recap(&self, app: u32, start: u64, now: u64) -> (String, String, Vec<Row>) {
         let Some(s) = self.find(app, start) else { return (name(app), String::new(), vec![]) };
@@ -235,43 +204,6 @@ impl Mine {
             out.pop();
         }
         (name(app), when, out)
-    }
-    pub fn stat_rows(&self, now: u64) -> Vec<Row> {
-        let mut out = Vec::new();
-        for days in [7, 30] {
-            let from = (win::local(now) / DAY + 1 - days) * DAY;
-            let some: Vec<&Session> = self.playing.iter().chain(&self.sessions).filter(|s| win::local(s.start) >= from).collect();
-            let got = self.unlocks.iter().filter(|u| u.at > 0 && win::local(u.at) >= from).count();
-            out.push(Row::Head(tr!("Last {0} days on this PC", days)));
-            out.push(fact(tr!("Played"), long(played(&some))));
-            out.push(fact(tr!("Sessions"), some.len().to_string()));
-            out.push(fact(tr!("Achievements"), got.to_string()));
-            if let Some(s) = some.iter().max_by_key(|s| s.end - s.start) {
-                out.push(Row::Fact(tr!("Longest session").into(), long(s.end - s.start), format!("{}, {}", name(s.app), day(s.start, now).to_lowercase())));
-            }
-        }
-        for (title, of) in [(tr!("Most played in the last 2 weeks"), (|g| g.lately) as fn(&Game) -> u64), (tr!("Most played"), |g| g.minutes)] {
-            let mut top: Vec<&Game> = self.games.iter().filter(|g| of(g) > 0).collect();
-            top.sort_by_key(|g| std::cmp::Reverse(of(g)));
-            if !top.is_empty() {
-                out.push(Row::Head(title.into()));
-                out.extend(top.into_iter().take(5).map(|g| fact(name(g.appid), hours(of(g)))));
-            }
-        }
-        out
-    }
-    /// The last seven days, today last: "Mon", and seconds played. A session over midnight counts for both days
-    pub fn week(&self, now: u64) -> [(&'static str, u64); 7] {
-        let today = win::local(now) / DAY;
-        std::array::from_fn(|i| {
-            let d = today + i as u64 - 6;
-            let (from, to) = (d * DAY, (d + 1) * DAY);
-            let some = self.playing.iter().chain(&self.sessions).map(|s| {
-                let start = win::local(s.start);
-                (start + s.end - s.start).min(to).saturating_sub(start.max(from))
-            });
-            ([tr!("Thu"), tr!("Fri"), tr!("Sat"), tr!("Sun"), tr!("Mon"), tr!("Tue"), tr!("Wed")][(d % 7) as usize], some.sum())
-        })
     }
 }
 
@@ -311,22 +243,8 @@ mod tests {
     }
 
     #[test]
-    fn lists_by_day() {
-        let m = some();
-        let heads = |r: Vec<Row>| r.iter().filter(|r| matches!(r, Row::Head(_))).count();
-        assert_eq!(heads(m.session_rows(1_700_004_000)), 2);
-        assert_eq!(m.session_rows(1_700_004_000).len(), 4);
-        assert_eq!(m.unlock_rows(1_700_004_000).last(), Some(&Row::Fact("Old".into(), String::new(), "Portal 2".into())));
-        assert_eq!(m.stat_rows(1_700_004_000)[1], fact("Played", "1.2 h"));
-    }
-
-    #[test]
-    fn splits_a_session_at_midnight() {
+    fn says_which_day() {
         let midnight = 1_700_000_000 + DAY - win::local(1_700_000_000) % DAY; // on this PC's clock
-        let m = Mine { sessions: vec![Session { app: 1, start: midnight - 600, end: midnight + 1200, spent: None }], ..Default::default() };
-        let w = m.week(midnight + 3600);
-        assert_eq!((w[5].1, w[6].1, w[..5].iter().map(|d| d.1).sum::<u64>()), (600, 1200, 0));
-        assert_ne!(w[5].0, w[6].0);
         assert_eq!((day(midnight, midnight + 60), day(midnight - 60, midnight + 60)), ("Today".into(), "Yesterday".into()));
     }
 }

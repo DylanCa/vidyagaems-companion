@@ -33,6 +33,7 @@ use crate::visit;
 use crate::{tray, win};
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::hash::{BuildHasher, RandomState};
 use std::net::TcpStream;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -55,6 +56,8 @@ const WAKE: Duration = Duration::from_millis(300);
 const SILENT: Duration = Duration::from_secs(100);
 const RETRY_FIRST: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(300);
+/// The site has this long to answer while we connect, and to take what we send
+const ANSWERS_WITHIN: Duration = if cfg!(test) { Duration::from_millis(200) } else { Duration::from_secs(20) };
 /// The uninstaller doesn't wait longer for the site
 const LEAVES_WITHIN: Duration = Duration::from_secs(8);
 const FRIENDS_EVERY: Duration = Duration::from_secs(300);
@@ -151,7 +154,7 @@ pub fn run(asks: Receiver<Ask>, show: impl Fn(Status)) {
         sent::with(|s| s.online(false));
         overlay::connected(false);
         show(Status::Offline);
-        match asks.recv_timeout(retry) {
+        match asks.recv_timeout(spread(retry)) {
             Ok(Ask::Unpair) => {
                 overlay::close();
                 keep::forget(); // the site can't be told now: the PC stays in its list until it's removed there
@@ -163,6 +166,11 @@ pub fn run(asks: Receiver<Ask>, show: impl Fn(Status)) {
             Err(RecvTimeoutError::Disconnected) => return,
         }
     }
+}
+
+/// Up to half as long again, by chance: after the site restarts, not every PC comes back at once
+fn spread(wait: Duration) -> Duration {
+    wait + wait.mul_f64(RandomState::new().hash_one(()) as f64 / u64::MAX as f64 / 2.0)
 }
 
 fn open(key: Option<&str>) -> Result<Socket, Error> {
@@ -178,7 +186,6 @@ fn open(key: Option<&str>) -> Result<Socket, Error> {
         _ => return Err(Error::ConnectionClosed),
     };
     tcp.set_read_timeout(Some(WAKE))?;
-    tcp.set_write_timeout(Some(Duration::from_secs(20)))?;
     say(&mut ws, json!({ "t": "hello", "pc": std::env::var("COMPUTERNAME").unwrap_or_default(), "app": env!("CARGO_PKG_VERSION") }))?;
     Ok(ws)
 }
@@ -205,6 +212,8 @@ fn connect_once(request: Request) -> Result<Socket, Error> {
     });
     let tcp = TcpStream::connect((host, port))?;
     tcp.set_nodelay(true)?;
+    tcp.set_read_timeout(Some(ANSWERS_WITHIN))?;
+    tcp.set_write_timeout(Some(ANSWERS_WITHIN))?;
     match tungstenite::client_tls(request, Counted(tcp)) {
         Ok((ws, _)) => Ok(ws),
         Err(HandshakeError::Failure(e)) => Err(e),
@@ -545,4 +554,25 @@ fn keep_ours(apps: &mut HashSet<u32>, steam: &Steam) {
 }
 fn achievements(a: &Achievements) -> Value {
     json!({ "appid": a.appid, "total": a.total, "unlocked": a.unlocked, "at": a.at })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gives_up_on_a_site_that_stops_answering() {
+        let quiet = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); // takes the connection, then nothing
+        let request = format!("ws://{}/", quiet.local_addr().unwrap()).into_client_request().unwrap();
+        let begun = Instant::now();
+        assert!(connect_once(request).is_err());
+        assert!(begun.elapsed() < ANSWERS_WITHIN * 10);
+    }
+
+    #[test]
+    fn waits_a_little_longer_by_chance() {
+        let waits: Vec<_> = (0..50).map(|_| spread(RETRY_FIRST)).collect();
+        assert!(waits.iter().all(|w| (RETRY_FIRST..=RETRY_FIRST * 3 / 2).contains(w)));
+        assert!(waits.iter().any(|w| *w != waits[0]));
+    }
 }
