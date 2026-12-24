@@ -75,7 +75,7 @@ pub fn steam() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{pages, settings, tray};
+    use crate::{settings, tray};
     use std::collections::BTreeSet;
 
     /// Every text of the helper: those in tr!("…") and text!("…"), and those of its lists
@@ -96,7 +96,7 @@ mod tests {
             }
         }
         let rows = settings::ROWS.iter().flat_map(|r| [r.label, r.note]);
-        let lists = settings::TABS.into_iter().chain(pages::TABS.map(|t| t.0)).chain(tray::BUTTONS.map(|b| b.1)).chain(settings::choices().map(|c| c.1));
+        let lists = settings::TABS.into_iter().chain(tray::BUTTONS.map(|b| b.1)).chain(settings::choices().map(|c| c.1));
         out.extend(rows.chain(lists).filter(|t| !t.is_empty() && LANGS.iter().all(|l| l.1 != *t)).map(str::to_string));
         out
     }

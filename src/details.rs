@@ -26,8 +26,6 @@ pub enum Dot {
 pub enum To {
     /// A line of the log, by its id
     Line(u32),
-    /// The game, and when it began
-    Session(u32, u64),
     /// It says all there is
     Nowhere,
 }
@@ -52,7 +50,7 @@ pub fn long(seconds: u64) -> String {
     if seconds < 60 { tr!("{0} s", seconds) } else { hours(seconds / 60) }
 }
 
-/// The tab "Log"
+/// What was sent, on Home
 pub fn log(s: &Sent) -> Vec<Row> {
     let row = |l: &Line| Link {
         dot: Some(match l.what {
