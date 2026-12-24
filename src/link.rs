@@ -1,5 +1,6 @@
 // The connection to the site: a WebSocket, wss://<site>/ws/helper. Everything that leaves this PC is built in this file.
 //   We say                                                      The site says
+//   who     who is signed in to Steam here, while pairing
 //   hello   this PC's name and our version                      code    type this on the site to pair this PC
 //   steam   is Steam running, and the game that runs            paired  our key, kept in keep.rs
 //   games   [app, minutes, last played, last two weeks] each    hello   whose account this PC is paired with, and what the site has of it
@@ -26,7 +27,7 @@ use crate::news::{Activity, Playtime};
 use crate::overlay;
 use crate::sent::{self, Held};
 use crate::sessions::{self, Session};
-use crate::steam::{self, Achievements, Steam};
+use crate::steam::{self, Achievements, Steam, Who};
 use crate::keep::{self, Kind};
 use crate::traffic::{self, Counted};
 use crate::visit;
@@ -74,8 +75,8 @@ const AGAIN: u64 = 600;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
     Connecting,
-    /// Not paired. The code to type on the site, once there is one
-    Code(Option<String>),
+    /// Not paired. What the site shows too, once there is a code
+    Code(Option<Pairing>),
     /// Paired and connected, and data goes to the site (sent.rs says when)
     Sending,
     /// Connected, nothing to send now
@@ -87,6 +88,12 @@ pub enum Status {
     /// Steam is signed in to someone else's account
     OtherAccount,
     Offline,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pairing {
+    pub code: String,
+    pub who: Option<Who>,
 }
 
 /// What the menu asks for
@@ -280,14 +287,30 @@ fn listen(ws: &mut Socket, heard: &mut Instant) -> Result<Option<Value>, Error> 
 
 fn with_code(ws: &mut Socket, show: &impl Fn(Status)) -> End {
     let mut heard = Instant::now();
+    let mut code: Option<String> = None;
+    let mut looked: Option<Instant> = None;
+    let mut told: Option<Pairing> = None;
     loop {
         let m = match listen(ws, &mut heard) {
-            Ok(Some(m)) => m,
-            Ok(None) => continue,
+            Ok(m) => m.unwrap_or_default(),
             Err(_) => return End::Lost,
         };
+        if let Some(code) = code.as_ref().filter(|_| looked.is_none_or(|l| l.elapsed() >= LOOK_EVERY)) {
+            looked = Some(Instant::now());
+            let now = Pairing { code: code.clone(), who: steam::who() };
+            if told.as_ref() != Some(&now) {
+                if say(ws, json!({ "t": "who", "steamid": now.who.as_ref().map(|w| &w.steamid) })).is_err() {
+                    return End::Lost;
+                }
+                show(Status::Code(Some(now.clone())));
+                told = Some(now);
+            }
+        }
         match m["t"].as_str() {
-            Some("code") => show(Status::Code(m["code"].as_str().map(str::to_string))),
+            Some("code") => {
+                code = m["code"].as_str().map(str::to_string);
+                looked = None;
+            }
             Some("paired") => {
                 if let Some(k) = m["key"].as_str() {
                     keep::save(k);

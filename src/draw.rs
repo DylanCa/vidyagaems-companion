@@ -1,9 +1,11 @@
 // Drawing with Windows itself (GDI): shapes, text, the site's fonts, and the icon with its dot. The window's colours: look.rs.
 use crate::win::wide;
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::Once;
 use windows_sys::Win32::Foundation::{COLORREF, RECT};
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::Graphics::GdiPlus::{self as plus, GdiplusStartupInput};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -228,8 +230,19 @@ impl Canvas {
             blend(p, colour, (0.5 - far).clamp(0.0, 1.0));
         }
     }
-    /// `solid`: from how far outside the shape a dot is (inside: below 0), and how far down
+    /// A picture from a file, with round corners. Is it there?
+    pub fn picture(&mut self, r: RECT, radius: f32, file: &Path) -> bool {
+        let Some(mut p) = Canvas::new(r.right - r.left, r.bottom - r.top).filter(|c| unsafe { drawn(c, file) }) else { return false };
+        let w = p.w;
+        let px = p.px();
+        self.coloured(r, radius, |x, y| { let [b, g, r, _] = px[(y * w + x) as usize]; [r, g, b] }, |far, _| (0.5 - far).clamp(0.0, 1.0));
+        true
+    }
     fn shape(&mut self, r: RECT, radius: f32, colour: Rgb, solid: impl Fn(f32, f32) -> f32) {
+        self.coloured(r, radius, |_, _| colour, solid);
+    }
+    /// `colour`: of each dot, from the shape's corner. `solid`: from how far outside the shape a dot is (inside: below 0), and how far down
+    fn coloured(&mut self, r: RECT, radius: f32, colour: impl Fn(i32, i32) -> Rgb, solid: impl Fn(f32, f32) -> f32) {
         let (w, h) = (self.w, self.h);
         let half = [(r.right - r.left) as f32 / 2.0, (r.bottom - r.top) as f32 / 2.0];
         let radius = radius.min(half[0]).min(half[1]).max(0.0);
@@ -241,11 +254,33 @@ impl Canvas {
                 let far = q[0].max(q[1]).min(0.0) + q[0].max(0.0).hypot(q[1].max(0.0)) - radius;
                 let a = solid(far, at[1]);
                 if a > 0.0 {
-                    blend(&mut px[(y * w + x) as usize], colour, a);
+                    blend(&mut px[(y * w + x) as usize], colour(x - r.left, y - r.top), a);
                 }
             }
         }
     }
+}
+
+/// Fills it with a picture from a file (PNG, JPEG), with Windows' own reader
+unsafe fn drawn(c: &Canvas, file: &Path) -> bool {
+    static READY: Once = Once::new();
+    READY.call_once(|| {
+        let mut token = 0;
+        plus::GdiplusStartup(&mut token, &GdiplusStartupInput { GdiplusVersion: 1, ..std::mem::zeroed() }, null_mut());
+    });
+    let (mut from, mut to) = (null_mut(), null_mut());
+    if plus::GdipCreateBitmapFromFile(wide(&file.to_string_lossy()).as_ptr(), &mut from) != 0 {
+        return false;
+    }
+    let mut done = plus::GdipCreateFromHDC(c.dc, &mut to) == 0;
+    if done {
+        plus::GdipSetInterpolationMode(to, plus::InterpolationModeHighQualityBicubic);
+        plus::GdipSetPixelOffsetMode(to, plus::PixelOffsetModeHalf);
+        done = plus::GdipDrawImageRectI(to, from.cast(), 0, 0, c.w, c.h) == 0;
+        plus::GdipDeleteGraphics(to);
+    }
+    plus::GdipDisposeImage(from.cast());
+    done
 }
 
 /// Our icon (assets/icon.ico) with a dot in its corner. The caller destroys it

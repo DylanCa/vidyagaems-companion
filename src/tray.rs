@@ -4,7 +4,7 @@
 // Drawn by Windows itself, no browser inside, in the look picked on the site (look.rs). It has no title bar: it moves from
 // anywhere but its buttons.
 use crate::lang::{self, tr};
-use crate::link::{self, Ask, Status};
+use crate::link::{self, Ask, Pairing, Status};
 use crate::draw::{self, colour, rect, Canvas, Fill, Rgb};
 use crate::look::{self, Corners, Look};
 use crate::pages::{self, Of, View};
@@ -249,14 +249,14 @@ unsafe fn layout(hwnd: HWND) {
     ROOM.set(pages::room());
     let font = |size: i32, bold: bool| draw::font(look.fonts[1], px(size), bold);
     let title = draw::font(look.fonts[0], px(if look.fonts[0] == look.fonts[1] { 14 } else { 18 }), true); // the pixel font is small
-    let new = [font(13, false), font(14, true), font(12, false), font(12, true), font(32, true), title];
+    let new = [font(13, false), font(14, true), font(12, false), font(12, true), font(25, true), title];
     APP.with_borrow_mut(|a| {
         let Some(a) = a else { return };
         for f in std::mem::replace(&mut a.fonts, new) {
             DeleteObject(f);
         }
         MoveWindow(a.text, px(14), px(62), px(352), px(40), 1);
-        MoveWindow(a.code, px(14), px(110), px(352), px(60), 1);
+        MoveWindow(a.code, px(14), px(98), px(352), px(72), 1);
         for (h, (.., on, [x, y, w, hh])) in a.buttons.iter().zip(BUTTONS) {
             let y = if on.contains(&Home) && y > pages::LATEST[1] { y + pages::room() } else { y };
             MoveWindow(*h, px(x), px(y), px(w), px(hh), 1);
@@ -500,7 +500,7 @@ unsafe fn tray(hwnd: HWND, what: NOTIFY_ICON_MESSAGE) {
 /// The window, as things are now
 unsafe fn update(hwnd: HWND) {
     let (text, code) = match now() {
-        Status::Code(Some(c)) => (tr!("Click Open the site, then Yes.\nOnly if it asks for a code:"), c),
+        Status::Code(Some(p)) => (if p.who.is_some() { tr!("Same name and code on the site? Press Yes there.") } else { tr!("Same code on the site? Press Yes there.") }, p.code),
         Status::Code(None) | Status::Connecting => (tr!("Getting a code…"), String::new()),
         _ => (tr!("Can't reach the site. Trying again soon."), String::new()),
     };
@@ -627,7 +627,12 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
     c.round(at(54, 34, 8, 8), px(4) as f32, Fill::solid(dot));
     draw::text(c.dc, fonts[SMALL], muted, at(68, 29, 234, 18), DT_LEFT, line());
     if page == Code {
-        look.card(c, at(14, 110, 352, 60), px);
+        look.card(c, at(14, 98, 352, 72), px);
+        if let Status::Code(Some(Pairing { code, who: Some(who) })) = now() {
+            let left = if c.picture(at(28, 112, 44, 44), px(look.ctl()) as f32, &who.avatar) { 84 } else { 28 };
+            let room = px(352 - left - 10) - draw::width(c.dc, fonts[CODE], &code);
+            draw::text(c.dc, fonts[BOLD], text, rect(px(left), px(98), room, px(72)), DT_LEFT, &who.name);
+        }
         draw::lines(c.dc, fonts[SMALL], muted, at(22, 227, 336, 34), 2, tr!("It sends what you play and what your friends do on Steam. Choose what in Settings, under Data."));
         return;
     }
@@ -683,7 +688,10 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
         draw::text(c.dc, fonts[SMALL], if waits { colour(look.on_accent()) } else { text }, at, DT_CENTER, &value);
     } else {
         match id {
-            0 if d.hwndItem == APP.with_borrow(|a| a.as_ref().map_or(null_mut(), |a| a.code)) => draw::text(c.dc, fonts[CODE], text, r, DT_CENTER, &says),
+            0 if d.hwndItem == APP.with_borrow(|a| a.as_ref().map_or(null_mut(), |a| a.code)) => {
+                let named = matches!(now(), Status::Code(Some(Pairing { who: Some(_), .. })));
+                draw::text(c.dc, fonts[CODE], text, inside(px(14), 0), if named { DT_RIGHT } else { DT_CENTER }, &says)
+            }
             0 => {
                 draw::lines(c.dc, fonts[TEXT], text, r, 2, &says);
             }
@@ -864,12 +872,12 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
         SITE => open(&link::site()),
         MANAGE => open(&format!("{}/settings#helper", link::site())),
         SETTINGS => {
-            if let Status::Code(Some(c)) = now() {
+            if let Status::Code(Some(Pairing { code: c, .. })) = now() {
                 open(&format!("{}/settings?pair={c}#helper", link::site()))
             }
         }
         COPY => {
-            if let Status::Code(Some(c)) = now() {
+            if let Status::Code(Some(Pairing { code: c, .. })) = now() {
                 copy(hwnd, &c)
             }
         }
