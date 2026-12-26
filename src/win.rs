@@ -37,31 +37,34 @@ fn written(t: *const SYSTEMTIME) -> String {
     String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize])
 }
 
-/// The date and the time of a unix time, as this PC writes them
-pub fn date(at: u64) -> (String, String) {
+/// A unix time on this PC's clock
+fn here(at: u64) -> Option<SYSTEMTIME> {
     let t = (at + FROM_1601) * 10_000_000;
     let t = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
-    let mut buf = [0u16; 40];
     unsafe {
         let (mut utc, mut local): (SYSTEMTIME, SYSTEMTIME) = std::mem::zeroed();
-        if FileTimeToSystemTime(&t, &mut utc) == 0 || SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) == 0 {
-            return Default::default();
-        }
-        let n = GetDateFormatEx(null(), DATE_SHORTDATE, &local, null(), buf.as_mut_ptr(), buf.len() as i32, null());
-        (String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize]), written(&local))
+        (FileTimeToSystemTime(&t, &mut utc) != 0 && SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) != 0).then_some(local)
     }
+}
+/// The date and the time of a unix time, as this PC writes them
+pub fn date(at: u64) -> (String, String) {
+    let Some(local) = here(at) else { return Default::default() };
+    let mut buf = [0u16; 40];
+    let n = unsafe { GetDateFormatEx(null(), DATE_SHORTDATE, &local, null(), buf.as_mut_ptr(), buf.len() as i32, null()) };
+    (String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize]), written(&local))
+}
+/// The day, as "2026-12-24"
+pub fn day(at: u64) -> String {
+    here(at).map_or(String::new(), |t| format!("{}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay))
 }
 /// The same moment on this PC's clock, as seconds since 1970 there
 pub fn local(at: u64) -> u64 {
-    let t = (at + FROM_1601) * 10_000_000;
-    let t = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
-    unsafe {
-        let (mut utc, mut local, mut out): (SYSTEMTIME, SYSTEMTIME, FILETIME) = std::mem::zeroed();
-        if FileTimeToSystemTime(&t, &mut utc) == 0 || SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) == 0 || SystemTimeToFileTime(&local, &mut out) == 0 {
-            return at;
-        }
-        (((out.dwHighDateTime as u64) << 32 | out.dwLowDateTime as u64) / 10_000_000).saturating_sub(FROM_1601)
+    let Some(local) = here(at) else { return at };
+    let mut out: FILETIME = unsafe { std::mem::zeroed() };
+    if unsafe { SystemTimeToFileTime(&local, &mut out) } == 0 {
+        return at;
     }
+    (((out.dwHighDateTime as u64) << 32 | out.dwLowDateTime as u64) / 10_000_000).saturating_sub(FROM_1601)
 }
 /// Windows counts from 1601: this many seconds before unix time
 const FROM_1601: u64 = 11_644_473_600;

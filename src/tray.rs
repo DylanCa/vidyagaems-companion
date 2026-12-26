@@ -10,7 +10,7 @@ use crate::look::{self, Corners, Look};
 use crate::pages::{self, Of, View};
 use crate::win::{self, wide};
 use crate::settings::{self, ROWS, TABS};
-use crate::{details, keep, mine, keys, overlay, traffic, update};
+use crate::{details, keep, mine, keys, overlay, setup, traffic, update};
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::Sender;
@@ -53,11 +53,13 @@ const QUIT: usize = 16;
 const COPY: usize = 17;
 const SETTINGS: usize = 18;
 pub const MANAGE: usize = 13;
-pub const SENDS: usize = 19;
 pub const UPDATES: usize = 20;
 const CHECK: usize = 23;
+const NEXT: usize = 27; // in the setup
+const RECAP_ON_SITE: usize = 28;
 const OVERLAY_OPEN: usize = 21; // or close
-pub const KINDS: usize = 60; // and the next ones, as in keep::KINDS
+pub const GROUPS: usize = 60; // and the next ones, as in keep::GROUPS
+pub const SENDS: usize = 70; // and the next ones, as in keep::Data
 pub const KEYS: usize = 80; // and the next ones, as in keys.rs
 pub const OVERLAY_SETTINGS: usize = 40;
 pub const RECAPS: usize = 41;
@@ -74,8 +76,9 @@ pub const LISTS: usize = 200; // and the next ones: rows with a choice on the se
 
 /// The window, before the screen's scale
 const WIDTH: i32 = 380;
-const HEIGHT_CODE: i32 = 308;
+const HEIGHT_CODE: i32 = 268;
 const HEIGHT: i32 = 528;
+pub const HEIGHT_SETUP: i32 = 568;
 /// From the edges of the screen, when it opens beside the clock
 const GAP: i32 = 12;
 /// A recap that opened by itself goes away after this, unless the mouse is on it
@@ -109,6 +112,8 @@ const CODE: usize = 4;
 pub const TITLE_FONT: usize = 5;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Page {
+    /// One of the screens of setup.rs
+    Setup,
     /// Not paired: the code
     Code,
     Home,
@@ -118,16 +123,18 @@ pub enum Page {
 }
 use Page::*;
 /// Its number, what it says, on which pages, where
-pub const BUTTONS: [(usize, &str, &[Page], [i32; 4]); 9] = [
+pub const BUTTONS: [(usize, &str, &[Page], [i32; 4]); 11] = [
     (SETTINGS, "Open the site", &[Code], [14, 184, 171, 34]),
     (COPY, "Copy the code", &[Code], [195, 184, 171, 34]),
     (SITE, "Open Vidyagaems", &[Home], [195, 444, 171, 34]),
     (OVERLAY_OPEN, "", &[Home], [14, 444, 171, 34]), // or hide it
-    (CHECK, "", &[Code], [14, 270, 352, 28]), // update.rs says what
+    (CHECK, "", &[Code], [14, 230, 352, 28]), // update.rs says what
     (CHECK, "", &[Home, Settings], [14, 490, 352, 28]),
-    (BACK_TO, "Back", &[Settings, Details], [12, 13, 28, 28]),
+    (NEXT, "", &[Setup], [14, 520, 352, 34]), // or done
+    (RECAP_ON_SITE, "Open on Vidyagaems", &[Details], [14, 482, 352, 34]),
+    (BACK_TO, "Back", &[Setup, Settings, Details], [12, 13, 28, 28]),
     (GEAR, "Settings", &[Code, Home], [306, 13, 28, 28]),
-    (ESC, "Close", &[Code, Home, Settings, Details], [338, 13, 28, 28]),
+    (ESC, "Close", &[Setup, Code, Home, Settings, Details], [338, 13, 28, 28]),
 ];
 
 thread_local! {
@@ -139,6 +146,8 @@ thread_local! {
     static ROOM: Cell<i32> = const { Cell::new(0) };
     /// The tab of the settings page, while that one is open
     static TAB_ON: Cell<Option<usize>> = const { Cell::new(None) };
+    /// Which of the screens left of the setup
+    static SCREEN: Cell<usize> = const { Cell::new(0) };
     /// What was sent, on Home
     static LOG: RefCell<Option<View>> = const { RefCell::new(None) };
     /// What was opened, over Home
@@ -172,7 +181,12 @@ fn paired() -> bool {
 }
 
 fn page() -> Page {
-    if TAB_ON.get().is_some() { Settings } else if !paired() { Code } else if OPENED.with_borrow(|o| o.is_some()) { Details } else { Home }
+    if TAB_ON.get().is_some() { Settings } else if paired() && OPENED.with_borrow(|o| o.is_some()) { Details } else if screen().is_some() { Setup } else if !paired() { Code } else { Home }
+}
+/// The one of the setup that's next: which, whether it's the first and the last
+fn screen() -> Option<(usize, bool, bool)> {
+    let (left, at) = (setup::left(), SCREEN.get());
+    left.get(at).map(|s| (*s, at == 0, at + 1 == left.len()))
 }
 /// The list that shows now, if one does
 fn view<R>(f: impl FnOnce(&mut View) -> R) -> Option<R> {
@@ -182,8 +196,14 @@ fn view<R>(f: impl FnOnce(&mut View) -> R) -> Option<R> {
         _ => None,
     }
 }
-/// Where the first row is, under the tabs
+/// Where the first row is, under the tabs, or the setup's picture
 const ROW_AT: i32 = 104;
+fn row_at() -> i32 {
+    screen().filter(|_| page() == Setup).map_or(ROW_AT, |s| {
+        let [_, y, _, h] = setup::picture(s.0);
+        y + h + 14
+    })
+}
 fn overlay_says() -> &'static str {
     if overlay::open() { tr!("Hide overlay") } else { tr!("Show overlay") }
 }
@@ -196,15 +216,16 @@ fn tab() -> (usize, Vec<&'static settings::Row>) {
     (on, ROWS.iter().filter_map(|r| settings::find(r.id)).filter(|r| r.tab == on && settings::shown(r.id)).collect())
 }
 
-/// The rows of the tab, and where each begins. Then where the last one ends
+/// The rows of the tab, or of the setup's screen, and where each begins. Then where the last one ends
 fn rows() -> (Vec<(&'static settings::Row, i32)>, i32) {
-    let mut end = ROW_AT;
+    let mut end = row_at();
     let place = |r: &'static settings::Row| {
         let y = end;
         end += r.high();
         (r, y)
     };
-    (tab().1.into_iter().map(place).collect(), end)
+    let all = if page() == Setup { screen().map_or(vec![], |s| setup::rows(s.0)) } else { tab().1 };
+    (all.into_iter().map(place).collect(), end)
 }
 
 /// Makes the window (hidden) and the icon
@@ -258,7 +279,7 @@ unsafe fn layout(hwnd: HWND) {
         MoveWindow(a.text, px(14), px(62), px(352), px(40), 1);
         MoveWindow(a.code, px(14), px(98), px(352), px(72), 1);
         for (h, (.., on, [x, y, w, hh])) in a.buttons.iter().zip(BUTTONS) {
-            let y = if on.contains(&Home) && y > pages::LATEST[1] { y + pages::room() } else { y };
+            let y = if (on.contains(&Home) || on.contains(&Details)) && y > pages::LATEST[1] { y + pages::room() } else { y };
             MoveWindow(*h, px(x), px(y), px(w), px(hh), 1);
         }
         let wide = 352 / TABS.len() as i32;
@@ -276,7 +297,7 @@ unsafe fn fit(hwnd: HWND) {
         return;
     }
     let px = scale(hwnd);
-    let (w, h) = (px(WIDTH), px(if page() != Code { HEIGHT + pages::room() } else { HEIGHT_CODE }));
+    let (w, h) = (px(WIDTH), px(match page() { Code => HEIGHT_CODE, Setup => HEIGHT_SETUP, _ => HEIGHT + pages::room() }));
     let (mut is, mut icon) = (rect(0, 0, 0, 0), rect(0, 0, 0, 0));
     GetWindowRect(hwnd, &mut is);
     let known = Shell_NotifyIconGetRect(&NOTIFYICONIDENTIFIER { cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: hwnd, uID: 1, guidItem: std::mem::zeroed() }, &mut icon) == 0;
@@ -411,7 +432,7 @@ pub fn recap(hwnd: isize, app: u32, start: u64) {
 }
 unsafe fn show_recap(hwnd: HWND, app: u32, start: u64) {
     let shown = visible(hwnd as isize);
-    if !paired() || shown && page() == Settings {
+    if !paired() || shown && matches!(page(), Setup | Settings) {
         return;
     }
     TAB_ON.set(None);
@@ -505,6 +526,7 @@ unsafe fn update(hwnd: HWND) {
         _ => (tr!("Can't reach the site. Trying again soon."), String::new()),
     };
     let page = page();
+    let (listed, screen) = (matches!(page, Setup | Settings), screen());
     view(|v| v.refresh());
     let Some((texts, buttons, tabs, all, cards, choices)) = APP.with_borrow(|a| a.as_ref().map(|a| ([a.text, a.code], a.buttons, a.tabs, a.rows, a.cards, a.choices))) else { return };
     let visible = |h: HWND, yes: bool| ShowWindow(h, if yes { SW_SHOWNA } else { SW_HIDE });
@@ -521,7 +543,15 @@ unsafe fn update(hwnd: HWND) {
         if id == OVERLAY_OPEN {
             SetWindowTextW(h, wide(overlay_says()).as_ptr());
         }
-        let here = pages.contains(&page) && (id != CHECK || page != Settings || tab().0 != settings::DATA);
+        if id == NEXT {
+            SetWindowTextW(h, wide(next_says()).as_ptr());
+        }
+        let here = pages.contains(&page) && match id {
+            CHECK => page != Settings || tab().0 != settings::DATA,
+            BACK_TO => page != Setup || screen.is_some_and(|s| !s.1),
+            RECAP_ON_SITE => view(|v| v.on_site().is_some()) == Some(true),
+            _ => true,
+        };
         visible(h, here && (![SETTINGS, COPY].contains(&id) || !code.is_empty()));
     }
     for (h, label) in tabs.into_iter().zip(TABS) {
@@ -534,7 +564,7 @@ unsafe fn update(hwnd: HWND) {
         if let Some(y) = at {
             MoveWindow(h, px(20), px(y), px(340), px(r.high()), 0);
         }
-        visible(h, page == Settings && at.is_some() && !matches!(r.what, settings::What::Choice(..)));
+        visible(h, listed && at.is_some() && !matches!(r.what, settings::What::Choice(..)));
         EnableWindow(h, settings::works(r.id, paired()) as i32);
     }
     for (h, c) in choices.into_iter().zip(settings::choices()) {
@@ -547,7 +577,7 @@ unsafe fn update(hwnd: HWND) {
             EnableWindow(h, settings::works(r.id, paired()) as i32);
             SetWindowTextW(h, wide(&if on { tr!("{0}, chosen", lang::of(c.1)) } else { lang::of(c.1).into() }).as_ptr());
         }
-        visible(h, page == Settings && place.is_some());
+        visible(h, listed && place.is_some());
     }
     let said: [String; 2] = if page == Home { pages::home_says() } else { Default::default() };
     for (h, said) in cards.into_iter().zip(said) {
@@ -594,10 +624,17 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
     let [text, muted] = [look.text, look.muted].map(colour);
     let dot = dot(look);
     let page = page();
-    if page == Settings {
-        draw::text(c.dc, fonts[TITLE_FONT], text, at(48, 13, 280, 28), DT_LEFT, tr!("Settings"));
-        let (rows, end) = rows();
-        look.card(c, at(14, ROW_AT - 4, 352, end - ROW_AT + 8), px);
+    let screen = screen().filter(|_| page == Setup);
+    if page == Settings || screen.is_some() {
+        if let Some((s, first, _)) = screen {
+            draw::text(c.dc, fonts[TITLE_FONT], text, at(if first { 18 } else { 48 }, 13, 230, 28), DT_LEFT, setup::title(s));
+            steps(c, look, px);
+            setup::paint(c, look, px, fonts, s);
+        } else {
+            draw::text(c.dc, fonts[TITLE_FONT], text, at(48, 13, 280, 28), DT_LEFT, tr!("Settings"));
+        }
+        let ((rows, end), top) = (rows(), row_at());
+        look.card(c, at(14, top - 4, 352, end - top + 8), px);
         for (i, (r, y)) in rows.iter().enumerate() {
             if i > 0 {
                 c.round(rect(px(28), px(*y), px(324), px(1).max(1)), 0.0, Fill::solid(look.line));
@@ -606,6 +643,9 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
                 draw::text(c.dc, fonts[TEXT], if settings::works(r.id, paired()) { text } else { muted }, at(28, y + 6, 324, 24), DT_LEFT, r.label());
                 c.round(at(28, y + 34, 324, 32), px(look.ctl()) as f32, Fill { colour: look.text, top: 0.07, low: 0.07 });
             }
+        }
+        if page == Setup {
+            return;
         }
         let tip = match tab().0 {
             settings::DATA => tr!("Sent encrypted, only to Vidyagaems. Delete what was sent on the site, in Settings › Account."),
@@ -633,11 +673,24 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
             let room = px(352 - left - 10) - draw::width(c.dc, fonts[CODE], &code);
             draw::text(c.dc, fonts[BOLD], text, rect(px(left), px(98), room, px(72)), DT_LEFT, &who.name);
         }
-        draw::lines(c.dc, fonts[SMALL], muted, at(22, 227, 336, 34), 2, tr!("It sends what you play and what your friends do on Steam. Choose what in Settings, under Data."));
         return;
     }
     pages::home(c, look, px, fonts);
     view(|v| v.paint(c, look, px, fonts));
+}
+
+/// How far the setup is: a dot for each screen, the one that shows is longer
+unsafe fn steps(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
+    let (n, at) = (setup::left().len() as i32, SCREEN.get() as i32);
+    let mut x = 326 - n * 12 - 8;
+    for i in 0..n {
+        let w = if i == at { 14 } else { 6 };
+        c.round(rect(px(x), px(24), px(w), px(6)), px(3) as f32, if i <= at { Fill::solid(look.accent) } else { Fill { colour: look.text, top: 0.2, low: 0.2 } });
+        x += w + 6;
+    }
+}
+fn next_says() -> &'static str {
+    if screen().is_some_and(|s| s.2) { tr!("Done") } else { tr!("Next") }
 }
 
 /// A button, one of the switches, or the text with the code
@@ -663,7 +716,7 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
     let off = d.itemState & ODS_DISABLED != 0;
     if let Some(r) = row {
         c.round(inside(0, px(1)), round, veil(lit / 2.0));
-        let (ink, noted) = (if off { muted } else { text }, !r.note.is_empty() && page() == Settings);
+        let (ink, noted) = (if off { muted } else { text }, !r.note.is_empty());
         draw::text(c.dc, fonts[TEXT], ink, if noted { rect(px(8), px(4), c.w - px(60), px(19)) } else { inside(px(8), 0) }, DT_LEFT, r.label());
         if noted {
             draw::text(c.dc, fonts[SMALL], muted, rect(px(8), px(22), c.w - px(60), px(18)), DT_LEFT, lang::of(r.note));
@@ -725,7 +778,8 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
                 c.round(r, round, veil(lit / 2.0));
                 draw::text(c.dc, fonts[SMALL], if hover { text } else { muted }, inside(px(6), 0), DT_CENTER, &format!("{} · {says}", env!("CARGO_PKG_VERSION")));
             }
-            _ if id == SETTINGS && page() == Code => {
+            _ if id == NEXT || id == SETTINGS && page() == Code => {
+                let label = if id == NEXT { next_says() } else { label };
                 c.round(r, round, Fill::solid(look.accent));
                 c.round(r, round, Fill { colour: look.on_accent(), top: lit, low: lit });
                 draw::text(c.dc, fonts[BUTTON], colour(look.on_accent()), r, DT_CENTER, label);
@@ -841,6 +895,24 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
         ESC => {
             ShowWindow(hwnd, SW_HIDE);
         }
+        NEXT => {
+            if screen().is_some_and(|s| s.2) {
+                setup::done();
+                SCREEN.set(0);
+            } else {
+                SCREEN.set(SCREEN.get() + 1);
+            }
+            update(hwnd);
+        }
+        BACK_TO if page() == Setup => {
+            SCREEN.set(SCREEN.get().saturating_sub(1));
+            update(hwnd);
+        }
+        RECAP_ON_SITE => {
+            if let Some(path) = view(|v| v.on_site()).flatten() {
+                open(&format!("{}{path}", link::site()));
+            }
+        }
         GEAR | BACK_TO => {
             OPENED.set(None);
             TAB_ON.set((id == GEAR).then_some(0));
@@ -886,10 +958,6 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             win::start_with_windows(!win::starts_with_windows());
             update(hwnd);
         }
-        SENDS => {
-            keep::send(!keep::sends()); // link.rs sees it within two seconds
-            update(hwnd);
-        }
         OVERLAY_SETTINGS => {
             open_window(hwnd);
             TAB_ON.set(Some(settings::OVERLAY));
@@ -900,9 +968,12 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             keys::update(hwnd, paired());
             update(hwnd);
         }
-        _ if (KINDS..KINDS + keep::KINDS.len()).contains(&id) => {
-            let k = keep::KINDS[id - KINDS].0;
-            keep::set_kind(k, !keep::kind(k));
+        _ if (GROUPS..GROUPS + keep::GROUPS.len()).contains(&id) => {
+            keep::set_group(id - GROUPS, !keep::group(id - GROUPS)); // link.rs sees it within two seconds
+            update(hwnd);
+        }
+        _ if (SENDS..SENDS + 3).contains(&id) => {
+            keep::set_data([keep::Data::All, keep::Data::Picked, keep::Data::Nothing][id - SENDS]);
             update(hwnd);
         }
         RECAPS => {
@@ -914,7 +985,7 @@ unsafe fn chosen(hwnd: HWND, id: usize) {
             speak(hwnd as isize);
         }
         OPENS.. => {
-            keep::set_opens(keep::OPENS.get(id - OPENS).map_or(keep::Opens::Nothing, |o| o.0));
+            keep::set_opens(keep::OPENS.get(id - OPENS).copied().unwrap_or(keep::Opens::Nothing));
             update(hwnd);
         }
         UPDATES => {

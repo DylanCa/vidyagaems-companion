@@ -13,6 +13,8 @@ use std::time::{Duration, SystemTime};
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// Seconds. Shorter sessions get no recap
 const RECAP_MIN: u64 = 600;
+/// The site leaves out sessions shorter than this
+const ON_SITE_MIN: u64 = 300;
 /// An unlock this long before or after a session is still of it
 const NEAR: u64 = 60;
 const DAY: u64 = 86400;
@@ -177,6 +179,11 @@ impl Mine {
         self.playing.as_ref().or(self.sessions.first())
     }
 
+    /// Where the site has it. Not while it's going on, and it keeps none that short
+    pub fn on_site(&self, app: u32, start: u64) -> Option<String> {
+        let s = self.find(app, start).filter(|s| self.playing.as_ref() != Some(s) && s.end >= s.start + ON_SITE_MIN)?;
+        Some(format!("/sessions?u={}&recap={app}&day={}", keep::me()?, win::day(s.start)))
+    }
     /// A session's title, when it was, and all of it
     pub fn recap(&self, app: u32, start: u64, now: u64) -> (String, String, Vec<Row>) {
         let Some(s) = self.find(app, start) else { return (name(app), String::new(), vec![]) };

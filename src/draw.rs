@@ -208,6 +208,21 @@ impl Canvas {
             blend(p, colour, (0.5 - far).clamp(0.0, 1.0));
         }
     }
+    /// A ✓ in the middle
+    pub fn tick(&mut self, wide: f32, colour: Rgb) {
+        let (w, h) = (self.w, self.h);
+        let s = w as f32 / 20.0;
+        let line = |x: f32, y: f32, a: [f32; 2], b: [f32; 2]| {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let t = (((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+            (x - a[0] - dx * t).hypot(y - a[1] - dy * t)
+        };
+        for (i, p) in self.px().iter_mut().enumerate() {
+            let (x, y) = (((i as i32 % w) as f32 + 0.5 - w as f32 / 2.0) / s, ((i as i32 / w) as f32 + 0.5 - h as f32 / 2.0) / s);
+            let far = line(x, y, [-4.0, 0.3], [-1.2, 3.1]).min(line(x, y, [-1.2, 3.1], [4.2, -2.8])) * s - wide / 2.0;
+            blend(p, colour, (0.5 - far).clamp(0.0, 1.0));
+        }
+    }
     /// ‹ or the like: its point `reach` from `at`, towards `to`
     pub fn arrow(&mut self, at: [f32; 2], reach: f32, wide: f32, to: [f32; 2], colour: Rgb) {
         let w = self.w;

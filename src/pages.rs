@@ -74,7 +74,15 @@ impl View {
     pub fn area(&self) -> [i32; 4] {
         match self.of {
             Of::Log => [14, 168, 352, 266],
+            Of::Session(..) if self.on_site().is_some() => [14, 58, 352, 412 + room()],
             _ => [14, 58, 352, 458 + room()],
+        }
+    }
+    /// A recap's page on the site, when its session is sent there
+    pub fn on_site(&self) -> Option<String> {
+        match self.of {
+            Of::Session(app, start) if keep::sends() && keep::kind(keep::Kind::Sessions) => mine::with(|m| m.on_site(app, start)),
+            _ => None,
         }
     }
     fn high(row: &Row) -> i32 {

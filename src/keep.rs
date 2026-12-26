@@ -1,5 +1,5 @@
 // What is kept on this PC, in %APPDATA%\Vidyagaems Helper: "look", the look of our window as the site sent it, "overlay", where the overlay was left and its settings, "overlay-games", its place and size in each game, "keys", its shortcuts, "paused" and "no-updates", empty files, only while sending data or
-// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "no-recap", "opens", "language", settings, "languages", empty, while the site lets it speak another language than English, "per-game", the same for the overlay's place in each game, "me", the SteamID this PC is paired with, "sent-…", what the site already has (news.rs), "traffic", how much data went out and in (traffic.rs), "data-use", empty, while the site lets our window show that, and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
+// updating is off, "times", how long you were in each game (sessions.rs), "no-…", the kinds of data that aren't sent, "picks", empty, while those are picked one by one, "no-recap", "opens", "language", settings, "setup", which of its screens you went through (setup.rs), "languages", empty, while the site lets it speak another language than English, "per-game", the same for the overlay's place in each game, "me", the SteamID this PC is paired with, "sent-…", what the site already has (news.rs), "traffic", how much data went out and in (traffic.rs), "data-use", empty, while the site lets our window show that, and "key", the key the site gave us. Windows encrypts it for this Windows account (DPAPI), so a copy of the file is of no use elsewhere. The key can only send this PC's Steam data.
 use crate::lang::LANGS;
 use crate::win;
 use std::path::PathBuf;
@@ -93,6 +93,37 @@ pub fn kind(k: Kind) -> bool {
 pub fn set_kind(k: Kind, on: bool) {
     turn(KINDS[k as usize].1, on);
 }
+/// The setting "Send all public data"
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Data {
+    All,
+    /// Each group has its own switch
+    Picked,
+    Nothing,
+}
+pub fn data() -> Data {
+    match sends() {
+        false => Data::Nothing,
+        _ if dir().join("picks").exists() || KINDS.iter().any(|k| !kind(k.0)) => Data::Picked,
+        _ => Data::All,
+    }
+}
+pub fn set_data(d: Data) {
+    if d == Data::All {
+        KINDS.iter().for_each(|k| set_kind(k.0, true));
+    }
+    turn("picks", d != Data::Picked); // a file that's there while it's on
+    send(d != Data::Nothing);
+}
+/// The kinds that go on and off together
+pub const GROUPS: [&[Kind]; 4] = [&[Kind::Game], &[Kind::Playtime, Kind::Sessions, Kind::Times], &[Kind::Unlocks, Kind::Facts], &[Kind::Friends]];
+/// Off only when nothing of it is sent
+pub fn group(n: usize) -> bool {
+    GROUPS[n].iter().any(|k| kind(*k))
+}
+pub fn set_group(n: usize, on: bool) {
+    GROUPS[n].iter().for_each(|k| set_kind(*k, on));
+}
 /// Are play sessions kept from the site, and since when
 pub fn sessions_off() -> Option<u64> {
     let at = |file: &str| std::fs::metadata(dir().join(file)).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs());
@@ -113,13 +144,14 @@ pub enum Opens {
     Overlay,
     Browser,
 }
-pub const OPENS: [(Opens, &str); 3] = [(Opens::Nothing, "Nothing"), (Opens::Overlay, "Show overlay"), (Opens::Browser, "Open guide")];
+/// As they are kept: by their place
+pub const OPENS: [Opens; 3] = [Opens::Nothing, Opens::Overlay, Opens::Browser];
 pub fn opens() -> Opens {
     let kept = std::fs::read_to_string(dir().join("opens")).ok().and_then(|n| n.trim().parse::<usize>().ok());
-    kept.and_then(|n| OPENS.get(n)).map_or(Opens::Overlay, |o| o.0)
+    kept.and_then(|n| OPENS.get(n)).copied().unwrap_or(Opens::Overlay)
 }
 pub fn set_opens(what: Opens) {
-    let n = OPENS.iter().position(|o| o.0 == what).unwrap_or(0);
+    let n = OPENS.iter().position(|o| *o == what).unwrap_or(0);
     let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(dir().join("opens"), n.to_string()));
 }
 
@@ -195,7 +227,21 @@ pub fn set_sent(what: &str, s: &str) {
     }
 }
 
-/// The setting "Update by itself"
+/// The last thing added to the setup (setup.rs) that was seen, 0: none
+pub fn seen() -> u32 {
+    std::fs::read_to_string(dir().join("setup")).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0)
+}
+pub fn set_seen(n: u32) {
+    let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(dir().join("setup"), n.to_string()));
+}
+/// Whoever had the helper before its setup and never touched the overlay keeps it as they know it
+pub fn start() {
+    if seen() == 0 && file().exists() && !dir().join("overlay").exists() {
+        let _ = std::fs::write(dir().join("overlay"), "100 0");
+    }
+}
+
+/// The setting "Automatic, silent updates"
 pub fn updates() -> bool {
     !dir().join("no-updates").exists()
 }
@@ -245,7 +291,7 @@ pub struct Overlay {
     pub size: u32,
     /// Clicks go to the game under it
     pub through: bool,
-    /// Straight on the game, without a background. Clicks always go through
+    /// Straight on the game, without a background
     pub bare: bool,
     /// No sound when something is unlocked
     pub quiet: bool,
@@ -253,6 +299,12 @@ pub struct Overlay {
     pub small: bool,
     pub at: Option<(i32, i32)>,
 }
+const THROUGH: i32 = 1;
+const BARE: i32 = 2;
+const QUIET: i32 = 4;
+const SMALL: i32 = 8;
+/// Kept since clicks have their own switch: before, they always went through a bare one
+const APART: i32 = 16;
 pub const SIZES: [(u32, &str); 3] = [(85, "Small"), (100, "Normal"), (130, "Large")];
 
 pub fn overlay() -> Overlay {
@@ -268,11 +320,12 @@ fn size(n: Option<&i32>) -> Option<u32> {
 fn read(s: &str) -> Overlay {
     let n: Vec<i32> = s.split(' ').filter_map(|n| n.parse().ok()).collect();
     let size = size(n.first()).unwrap_or(100);
-    let on = |flag: i32| n.get(1).is_some_and(|f| f & flag != 0);
-    Overlay { size, through: on(1), bare: on(2), quiet: on(4), small: on(8), at: n.get(2).copied().zip(n.get(3).copied()) }
+    let flags = n.get(1).copied().unwrap_or(BARE | QUIET | APART);
+    let on = |flag: i32| flags & flag != 0;
+    Overlay { size, through: on(THROUGH) || on(BARE) && !on(APART), bare: on(BARE), quiet: on(QUIET), small: on(SMALL), at: n.get(2).copied().zip(n.get(3).copied()) }
 }
 pub fn set_overlay(o: Overlay) {
-    let flags = o.through as i32 | (o.bare as i32) << 1 | (o.quiet as i32) << 2 | (o.small as i32) << 3;
+    let flags = [(o.through, THROUGH), (o.bare, BARE), (o.quiet, QUIET), (o.small, SMALL)].iter().filter(|f| f.0).fold(APART, |all, f| all | f.1);
     let at = o.at.map(|(x, y)| format!(" {x} {y}")).unwrap_or_default();
     let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(dir().join("overlay"), format!("{} {flags}{at}", o.size)));
     let app = game();
@@ -304,6 +357,11 @@ mod tests {
     }
 
     #[test]
+    fn puts_each_kind_in_one_group() {
+        assert!(KINDS.iter().all(|k| GROUPS.iter().filter(|g| g.contains(&k.0)).count() == 1));
+    }
+
+    #[test]
     fn reads_the_shortcuts() {
         assert_eq!(read_keys(""), KEYS);
         assert_eq!(read_keys("888 0 890"), [888, 0, 890]);
@@ -313,9 +371,11 @@ mod tests {
     #[test]
     fn reads_the_overlays_settings() {
         let usual = Overlay { size: 100, through: false, bare: false, quiet: false, small: false, at: None };
-        assert_eq!(read(""), usual);
+        assert_eq!(read(""), Overlay { bare: true, quiet: true, ..usual });
+        assert_eq!(read("100 0"), usual);
         assert_eq!(read("130 1 -1900 24"), Overlay { size: 130, through: true, at: Some((-1900, 24)), ..usual });
-        assert_eq!(read("7 14 5"), Overlay { bare: true, quiet: true, small: true, ..usual });
+        assert_eq!(read("7 14 5"), Overlay { through: true, bare: true, quiet: true, small: true, ..usual }, "clicks went through a bare one before they had a switch");
+        assert_eq!(read("7 30 5"), Overlay { bare: true, quiet: true, small: true, ..usual });
     }
 
     #[test]
