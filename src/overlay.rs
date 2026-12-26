@@ -238,7 +238,7 @@ pub unsafe fn update() {
     }
     let hwnd = WINDOW.get();
     let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & !WS_EX_TRANSPARENT;
-    SetWindowLongW(hwnd, GWL_EXSTYLE, (style | if o.through || o.bare { WS_EX_TRANSPARENT } else { 0 }) as i32);
+    SetWindowLongW(hwnd, GWL_EXSTYLE, (style | if o.through { WS_EX_TRANSPARENT } else { 0 }) as i32);
     redraw(hwnd, place());
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     if with(|n| !n.did.is_empty()) {
@@ -269,7 +269,7 @@ unsafe fn show_big(hwnd: HWND, u: &Unlock) {
     let popup = look::now().popup;
     let back = match &popup {
         Some(p) => Back::Popup(p),
-        None if o.bare => Back::Bare,
+        None if o.bare => Back::Bare(false),
         None => Back::Dark,
     };
     let Some(p) = Picture::new(BIG_WIDTH, dpi * o.size as i32, 400, back, |dc, n, px| paint_big(dc, n, u, popup.as_ref(), px)) else { return };
@@ -284,6 +284,25 @@ unsafe extern "system" fn big_window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
     DefWindowProcW(hwnd, msg, w, l)
 }
 
+/// For the setup: the overlay and an unlock on `to`, as they'd look now. `scale`: the screen's dots per inch
+pub unsafe fn sample(to: &draw::Canvas, scale: i32, gap: i32) {
+    let o = keep::overlay();
+    let scale = scale * o.size as i32 * 3 / 5;
+    let item = |name: &str, tip: &str| Item { name: name.into(), tip: tip.into(), ..Default::default() };
+    let view = View { name: "DOOM Eternal".into(), done: 36, total: 50, step: tr!("Weapon masteries").into(), items: vec![item("Hypersonic", tr!("Upgrade every weapon"))], ..Default::default() };
+    let now = Now { view: Some(view), ..Default::default() };
+    let back = |clicks| if o.bare { Back::Bare(clicks) } else { Back::Dark };
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    let on = |p: &Picture, x: i32, y: i32| GdiAlphaBlend(to.dc, x, y, p.w, p.h, p.dc, 0, 0, p.w, p.h, blend);
+    if let Some(p) = Picture::new(WIDTH, scale, to.h, back(false), |dc, _, px| paint(dc, &now, o, px).0) {
+        on(&p, to.w - p.w - gap, gap);
+    }
+    let unlock = Unlock { what: item("Fight Like Hell", ""), title: tr!("Achievement unlocked").into(), count: tr!("{0} of {1}", 37, 50) };
+    if let Some(p) = Some(()).filter(|_| !o.small).and_then(|_| Picture::new(BIG_WIDTH, scale, to.h, back(false), |dc, _, px| paint_big(dc, &now, &unlock, None, px))) {
+        on(&p, gap, to.h - p.h - gap);
+    }
+}
+
 /// Where it was left, else the main screen's top right corner
 pub unsafe fn place() -> POINT {
     let o = keep::overlay();
@@ -296,10 +315,10 @@ unsafe fn redraw(hwnd: HWND, at: POINT) {
     let screen = screen(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST));
     let o = keep::overlay();
     let scale = GetDpiForWindow(hwnd).max(96) as i32 * o.size as i32;
-    let back = if o.bare { Back::Bare } else { Back::Dark };
+    let back = if o.bare { Back::Bare(!o.through) } else { Back::Dark };
     let mut spots = None;
     let Some(p) = Picture::new(WIDTH, scale, screen.bottom - screen.top, back, |dc, n, px| {
-        let (h, s) = paint(dc, n, o.bare, px);
+        let (h, s) = paint(dc, n, o, px);
         spots = Some(s);
         h
     }) else { return };
@@ -321,8 +340,8 @@ unsafe fn put(hwnd: HWND, p: &Picture, at: POINT) {
 
 /// What a window is drawn on
 enum Back<'a> {
-    /// Nothing: only what's drawn, over the game
-    Bare,
+    /// Nothing: only what's drawn, over the game. True: clicks between that are still ours
+    Bare(bool),
     /// The overlay's own, which lets the game show through a little
     Dark,
     /// The one picked on the site for an unlock
@@ -372,7 +391,12 @@ impl Picture {
         match back {
             Back::Dark => see_through(all, w, h, px(ROUND), BACK),
             Back::Popup(p) => edged(all, w, h, px(p.corner).min(h / 2), px(p.wide), p.edge),
-            Back::Bare => shadowed(all, w, h, px(2).max(1)),
+            Back::Bare(clicks) => {
+                shadowed(all, w, h, px(2).max(1));
+                if clicks {
+                    all.iter_mut().for_each(|p| p[3] = p[3].max(1)); // Windows gives those on nothing at all to the game
+                }
+            }
         }
         Some(Picture {
             dc, bmp, old, w, h,
@@ -465,9 +489,9 @@ unsafe fn paint_big(dc: HDC, n: &Now, u: &Unlock, popup: Option<&look::Popup>, p
     (px(34) + high).max(px(14) + side) + px(14)
 }
 
-unsafe fn paint(dc: HDC, n: &Now, bare: bool, px: &dyn Fn(i32) -> i32) -> (i32, Spots) {
+unsafe fn paint(dc: HDC, n: &Now, o: keep::Overlay, px: &dyn Fn(i32) -> i32) -> (i32, Spots) {
     let empty = View::default();
-    let muted = if bare { draw::TEXT } else { draw::MUTED }; // grey is lost on a game
+    let muted = if o.bare { draw::TEXT } else { draw::MUTED }; // grey is lost on a game
     let v = n.view.as_ref().unwrap_or(&empty);
     let font = |size: i32, weight: i32| CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, ANTIALIASED_QUALITY as u32, 0, wide("Segoe UI").as_ptr());
     let fonts = [font(13, 400), font(13, 600), font(12, 400)];
@@ -482,7 +506,7 @@ unsafe fn paint(dc: HDC, n: &Now, bare: bool, px: &dyn Fn(i32) -> i32) -> (i32, 
     };
 
     let close = rect(right - px(14), y, px(18), px(18));
-    if !bare {
+    if !o.through {
         draw::text(dc, bold, muted, close, DT_CENTER, "×");
     }
     let count = if v.total > 0 { tr!("{0} of {1}", v.done, v.total) } else { String::new() };
@@ -499,14 +523,14 @@ unsafe fn paint(dc: HDC, n: &Now, bare: bool, px: &dyn Fn(i32) -> i32) -> (i32, 
     say(&mut y, left, small, muted, 1, 6, &v.place);
     say(&mut y, left, normal, muted, 5, 6, &v.note);
     let mut finish = None;
-    if !v.finish.is_empty() && !bare {
+    if !v.finish.is_empty() && !o.through {
         let b = rect(left, y, px(150), px(28));
         draw::round(dc, b, px(8), draw::ACCENT, draw::BG);
         draw::text(dc, bold, draw::BG, b, DT_CENTER, tr!("I finished the game"));
         finish = Some(b);
         y += px(36);
     }
-    if bare && !v.finish.is_empty() {
+    if o.through && !v.finish.is_empty() {
         let key = keys::name(keys::DONE);
         let how = if key.is_empty() { tr!("Say so in the Companion") } else { &key };
         say(&mut y, left, normal, draw::ACCENT, 2, 6, &tr!("Finished the game? {0}", how)); // no clicks here
@@ -622,12 +646,12 @@ mod tests {
         hear(&json!({ "t": "icon", "id": "i", "px": icon }));
         hear(&json!({ "t": "icon", "id": "short", "px": "20c060" }));
         assert!(!open());
-        let draw = |v: Value, bare: bool| {
+        let draw = |v: Value, bare: bool, through: bool| {
             hear(&json!({ "t": "overlay", "view": v }));
             let mut spots = None;
             let p = unsafe {
-                Picture::new(WIDTH, 9600, 1000, if bare { Back::Bare } else { Back::Dark }, |dc, n, px| {
-                    let (h, s) = paint(dc, n, bare, px);
+                Picture::new(WIDTH, 9600, 1000, if bare { Back::Bare(!through) } else { Back::Dark }, |dc, n, px| {
+                    let (h, s) = paint(dc, n, keep::Overlay { bare, through, ..keep::overlay() }, px);
                     spots = Some(s);
                     h
                 })
@@ -635,14 +659,16 @@ mod tests {
             (p.unwrap(), spots.unwrap())
         };
         let step = json!({ "name": "Portal 2", "done": 1, "total": 2, "step": "Finish the story", "finish": "k", "miss": [{ "name": "Smash TV" }], "items": [{ "name": "Wake Up Call", "tip": "Survive", "icon": "i" }] });
-        let (small, none) = draw(json!({ "name": "Portal 2", "says": "No guide yet" }), false);
-        let (full, both) = draw(step.clone(), false);
+        let (small, none) = draw(json!({ "name": "Portal 2", "says": "No guide yet" }), false, false);
+        let (full, both) = draw(step.clone(), false, false);
         assert!(open() && small.h < full.h && full.h < 1000);
         assert!(none.finish.is_none() && both.finish.is_some());
         let has = |p: &Picture, c: [u8; 4]| p.px.contains(&c);
         assert!(has(&full, [0x60, 0xc0, 0x20, 255]) && !has(&small, [0x60, 0xc0, 0x20, 255]), "the icon");
         assert_eq!((full.px[0][3], full.px[(full.w * 20 + 4) as usize][3]), (0, BACK), "round corner, see-through back");
-        let (bare, nothing) = draw(step, true);
+        let (held, still) = draw(step.clone(), true, false);
+        assert!(still.finish.is_some() && held.px.iter().all(|p| p[3] > 0), "clicks stay on it");
+        let (bare, nothing) = draw(step, true, true);
         assert!(nothing.finish.is_none() && has(&bare, [0x60, 0xc0, 0x20, 255]));
         assert_eq!(bare.px[(bare.w * 20 + 4) as usize][3], 0, "no background");
         hear(&json!({ "t": "overlay", "asleep": true }));
