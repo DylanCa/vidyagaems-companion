@@ -19,11 +19,15 @@ pub struct Row {
     pub id: usize,
     pub tab: usize,
     pub label: &'static str,
-    /// Under it, when the label doesn't say it all
+    /// Under it, when the label doesn't say it all. Of three side by side: what the window says instead
     pub note: &'static str,
     pub what: What,
 }
 pub const TABS: [&str; 4] = ["General", "Data", "Games", "Overlay"];
+/// Where each one ends in the window: some have a line or a button under it
+pub fn end(tab: usize) -> i32 {
+    HEIGHT - [50, 64, 14, 36][tab]
+}
 pub const DATA: usize = 1;
 pub const OVERLAY: usize = 3;
 const fn row(id: usize, tab: usize, label: &'static str, what: What) -> Row {
@@ -35,7 +39,7 @@ pub const ROWS: [Row; 21] = [
     row(STARTS, 0, "Start with Windows", Switch(win::starts_with_windows)),
     row(LISTS, 0, "Language", Choice(&LANGS, || keep::LANGUAGES.iter().position(|l| l.0 == keep::lang().unwrap_or_default()).map(|i| LANGUAGES + i))),
     row(UPDATES, 0, "Automatic, silent updates", Switch(keep::updates)),
-    row(MANAGE, 0, "Manage PCs on the site", Link),
+    Row { note: "My PCs", ..row(MANAGE, 0, "Manage PCs on the site", Link) },
     row(CODE_AT, 0, "Source code", Link),
     row(UNPAIR, 0, "Unpair this PC", Press(|| if unpairing() { tr!("Sure? Click again") } else { tr!("Unpair") }.into())),
     row(DATA_ROW, DATA, "Send all public data", Choice(&SENDING, || Some(SENDS + keep::data() as usize))),
@@ -50,9 +54,9 @@ pub const ROWS: [Row; 21] = [
     row(OVERLAY_SOUND, OVERLAY, "Sounds", Switch(|| !keep::overlay().quiet)),
     row(OVERLAY_BIG, OVERLAY, "Big unlocks", Switch(|| !keep::overlay().small)),
     row(SIZE_ROW, OVERLAY, "Size", Choice(&SIZES, || keep::SIZES.iter().position(|s| s.0 == keep::overlay().size).map(|i| OVERLAY_SIZE + i))),
-    row(KEYS + keys::SHOW, OVERLAY, "Show or hide it", Press(|| keys::says(keys::SHOW))),
-    row(KEYS + keys::DONE, OVERLAY, "Mark the step as done", Press(|| keys::says(keys::DONE))),
-    row(KEYS + keys::SKIP, OVERLAY, "Skip the step", Press(|| keys::says(keys::SKIP))),
+    Row { note: "Show or hide", ..row(KEYS + keys::SHOW, OVERLAY, "Show or hide it", Press(|| keys::says(keys::SHOW))) },
+    Row { note: "Step done", ..row(KEYS + keys::DONE, OVERLAY, "Mark the step as done", Press(|| keys::says(keys::DONE))) },
+    Row { note: "Skip step", ..row(KEYS + keys::SKIP, OVERLAY, "Skip the step", Press(|| keys::says(keys::SKIP))) },
 ];
 pub const STARTING_ROW: usize = LISTS + 1;
 pub const SIZE_ROW: usize = LISTS + 2;
@@ -105,9 +109,16 @@ impl Row {
     pub fn label(&self) -> &'static str {
         lang::of(self.label)
     }
-    /// Before the screen's scale
+    /// Which of three side by side
+    pub fn third(&self) -> Option<i32> {
+        [[MANAGE, CODE_AT, UNPAIR], [KEYS, KEYS + 1, KEYS + 2]].iter().find_map(|t| t.iter().position(|id| *id == self.id)).map(|i| i as i32)
+    }
+    /// Before the screen's scale. Three side by side: the first one's
     pub fn high(&self) -> i32 {
         match self.what {
+            _ if self.third().is_some_and(|i| i > 0) => 0,
+            Press(_) => 66,
+            Link => 46,
             Choice(..) => 74,
             _ if !self.note.is_empty() => 44,
             _ => 38,
@@ -133,6 +144,9 @@ mod tests {
         for (i, r) in ROWS.iter().enumerate() {
             assert!(r.tab < TABS.len() && ROWS[..i].iter().all(|o| o.id != r.id), "{}", r.label);
         }
-        assert!((0..TABS.len()).all(|t| (1..=360).contains(&ROWS.iter().filter(|r| r.tab == t).map(Row::high).sum())));
+        for t in 0..TABS.len() {
+            let rows: Vec<&Row> = ROWS.iter().filter(|r| r.tab == t).collect();
+            assert!(crate::setup::picture(&rows, end(t))[3] >= 150, "{}", TABS[t]);
+        }
     }
 }

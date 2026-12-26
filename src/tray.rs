@@ -10,7 +10,8 @@ use crate::look::{self, Corners, Look};
 use crate::pages::{self, Of, View};
 use crate::win::{self, wide};
 use crate::settings::{self, ROWS, TABS};
-use crate::{details, guest, keep, mine, keys, overlay, setup, traffic, update};
+use crate::parts::{self, faint};
+use crate::{details, guest, icons, keep, mine, keys, overlay, setup, traffic, update};
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::Sender;
@@ -22,7 +23,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows_sys::Win32::UI::Controls::{WM_MOUSELEAVE, DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED};
+use windows_sys::Win32::UI::Controls::{WM_MOUSELEAVE, DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODT_MENU, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::*;
@@ -74,11 +75,11 @@ const DATA_USE: usize = 101;
 pub const LANGUAGES: usize = 120; // and the next ones, as in keep::LANGUAGES
 pub const LISTS: usize = 200; // and the next ones: rows with a choice on the settings page
 
+/// The tabs of the settings
+const TABS_AT: [i32; 4] = [46, 11, 284, 32];
 /// The window, before the screen's scale
 const WIDTH: i32 = 380;
-const HEIGHT_CODE: i32 = 268;
-const HEIGHT: i32 = 528;
-pub const HEIGHT_SETUP: i32 = 568;
+pub const HEIGHT: i32 = 568;
 /// From the edges of the screen, when it opens beside the clock
 const GAP: i32 = 12;
 /// A recap that opened by itself goes away after this, unless the mouse is on it
@@ -108,7 +109,7 @@ pub const TEXT: usize = 0;
 pub const BOLD: usize = 1;
 pub const SMALL: usize = 2;
 pub const BUTTON: usize = 3;
-const CODE: usize = 4;
+pub const CODE: usize = 4;
 pub const TITLE_FONT: usize = 5;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Page {
@@ -123,15 +124,14 @@ pub enum Page {
 }
 use Page::*;
 /// Its number, what it says, on which pages, where
-pub const BUTTONS: [(usize, &str, &[Page], [i32; 4]); 11] = [
-    (SETTINGS, "Open the site", &[Code], [14, 184, 171, 34]),
-    (COPY, "Copy the code", &[Code], [195, 184, 171, 34]),
-    (SITE, "Open Vidyagaems", &[Home], [195, 444, 171, 34]),
-    (OVERLAY_OPEN, "", &[Home], [14, 444, 171, 34]), // or hide it
-    (CHECK, "", &[Code], [14, 230, 352, 28]), // update.rs says what
-    (CHECK, "", &[Home, Settings], [14, 490, 352, 28]),
+pub const BUTTONS: [(usize, &str, &[Page], [i32; 4]); 10] = [
+    (SETTINGS, "Open the site", &[Code], [14, 520, 352, 34]),
+    (COPY, "Copy the code", &[Code], [14, 476, 352, 34]),
+    (SITE, "Open Vidyagaems", &[Home], [195, 520, 171, 34]),
+    (OVERLAY_OPEN, "", &[Home], [14, 520, 171, 34]), // or hide it
+    (CHECK, "", &[Settings], [14, 528, 352, 28]), // update.rs says what
     (NEXT, "", &[Setup], [14, 520, 352, 34]), // or done
-    (RECAP_ON_SITE, "Open on Vidyagaems", &[Details], [14, 482, 352, 34]),
+    (RECAP_ON_SITE, "Open on Vidyagaems", &[Details], [14, 520, 352, 34]),
     (BACK_TO, "Back", &[Setup, Settings, Details], [12, 13, 28, 28]),
     (GEAR, "Settings", &[Code, Home], [306, 13, 28, 28]),
     (ESC, "Close", &[Setup, Code, Home, Settings, Details], [338, 13, 28, 28]),
@@ -142,8 +142,6 @@ thread_local! {
     static BACK: RefCell<Option<Drawn>> = const { RefCell::new(None) };
     /// The look's fonts, as layout made them
     static WRITTEN: Cell<[usize; 2]> = const { Cell::new([0; 2]) };
-    /// pages::room(), as layout saw it
-    static ROOM: Cell<i32> = const { Cell::new(0) };
     /// The tab of the settings page, while that one is open
     static TAB_ON: Cell<Option<usize>> = const { Cell::new(None) };
     /// Which of the screens left of the setup
@@ -197,35 +195,35 @@ fn view<R>(f: impl FnOnce(&mut View) -> R) -> Option<R> {
         _ => None,
     }
 }
-/// Where the first row is, under the tabs, or the setup's picture
-const ROW_AT: i32 = 104;
-fn row_at() -> i32 {
-    screen().filter(|_| page() == Setup).map_or(ROW_AT, |s| {
-        let [_, y, _, h] = setup::picture(s.0);
-        y + h + 14
-    })
-}
 fn overlay_says() -> &'static str {
     if overlay::open() { tr!("Hide overlay") } else { tr!("Show overlay") }
 }
 pub fn unpairing() -> bool {
     UNPAIRING.get().is_some_and(|at| at.elapsed() < Duration::from_secs(5))
 }
-/// The tab, and its rows
-fn tab() -> (usize, Vec<&'static settings::Row>) {
-    let on = TAB_ON.get().unwrap_or(0);
-    (on, ROWS.iter().filter_map(|r| settings::find(r.id)).filter(|r| r.tab == on && settings::shown(r.id)).collect())
+/// The settings that show: whose picture is over them (setup.rs), and where that is
+fn listed() -> Option<(usize, Vec<&'static settings::Row>, [i32; 4])> {
+    let (on, all, end) = match page() {
+        Setup => screen().map(|s| (s.0, setup::rows(s.0), HEIGHT - 56))?,
+        Settings => {
+            let on = TAB_ON.get().unwrap_or(0);
+            (on, ROWS.iter().filter_map(|r| settings::find(r.id)).filter(|r| r.tab == on && settings::shown(r.id)).collect(), settings::end(on))
+        }
+        _ => return None,
+    };
+    let picture = setup::picture(&all, end);
+    Some((on, all, picture))
 }
-
-/// The rows of the tab, or of the setup's screen, and where each begins. Then where the last one ends
+/// Those rows, and where each one begins. Then where the last one ends
 fn rows() -> (Vec<(&'static settings::Row, i32)>, i32) {
-    let mut end = row_at();
+    let Some((_, all, [_, y, _, h])) = listed() else { return (vec![], 0) };
+    let (mut y, mut end) = (0, y + h + 14);
     let place = |r: &'static settings::Row| {
-        let y = end;
-        end += r.high();
+        if r.high() > 0 {
+            (y, end) = (end, end + r.high());
+        }
         (r, y)
     };
-    let all = if page() == Setup { screen().map_or(vec![], |s| setup::rows(s.0)) } else { tab().1 };
     (all.into_iter().map(place).collect(), end)
 }
 
@@ -268,37 +266,37 @@ pub fn start(asks: Sender<Ask>, checks: Sender<()>) -> isize {
 unsafe fn layout(hwnd: HWND) {
     let (px, look) = (scale(hwnd), look::now());
     WRITTEN.set(look.fonts);
-    ROOM.set(pages::room());
     let font = |size: i32, bold: bool| draw::font(look.fonts[1], px(size), bold);
-    let title = draw::font(look.fonts[0], px(if look.fonts[0] == look.fonts[1] { 14 } else { 18 }), true); // the pixel font is small
+    let title = draw::font(look.fonts[0], px(if look.fonts[0] == look.fonts[1] { 16 } else { 20 }), true); // the pixel font is small
     let new = [font(13, false), font(14, true), font(12, false), font(12, true), font(25, true), title];
     APP.with_borrow_mut(|a| {
         let Some(a) = a else { return };
         for f in std::mem::replace(&mut a.fonts, new) {
             DeleteObject(f);
         }
-        MoveWindow(a.text, px(14), px(62), px(352), px(40), 1);
-        MoveWindow(a.code, px(14), px(98), px(352), px(72), 1);
-        for (h, (.., on, [x, y, w, hh])) in a.buttons.iter().zip(BUTTONS) {
-            let y = if (on.contains(&Home) || on.contains(&Details)) && y > pages::LATEST[1] { y + pages::room() } else { y };
+        MoveWindow(a.text, px(18), px(426), px(344), px(38), 1);
+        let [x, y, w, h] = setup::CODE_AT;
+        MoveWindow(a.code, px(x), px(y), px(w), px(h), 1);
+        for (h, (.., [x, y, w, hh])) in a.buttons.iter().zip(BUTTONS) {
             MoveWindow(*h, px(x), px(y), px(w), px(hh), 1);
         }
-        let wide = 352 / TABS.len() as i32;
+        let [left, y, wide, high] = TABS_AT;
+        let wide = wide / TABS.len() as i32;
         for (i, h) in a.tabs.iter().enumerate() {
-            MoveWindow(*h, px(14 + i as i32 * wide), px(58), px(wide), px(32), 1);
+            MoveWindow(*h, px(left + i as i32 * wide), px(y), px(wide), px(high), 1);
         }
         for (h, [x, y, w, hh]) in a.cards.iter().zip([pages::LATEST, pages::DATA_USE]) {
             MoveWindow(*h, px(x), px(y), px(w), px(hh), 1);
         }
     });
 }
-/// As high as what it shows, beside our icon unless someone moved it
+/// Beside our icon unless someone moved it
 unsafe fn fit(hwnd: HWND) {
     if IsIconic(hwnd) != 0 {
         return;
     }
     let px = scale(hwnd);
-    let (w, h) = (px(WIDTH), px(match page() { Code => HEIGHT_CODE, Setup => HEIGHT_SETUP, _ => HEIGHT + pages::room() }));
+    let (w, h) = (px(WIDTH), px(HEIGHT));
     let (mut is, mut icon) = (rect(0, 0, 0, 0), rect(0, 0, 0, 0));
     GetWindowRect(hwnd, &mut is);
     let known = Shell_NotifyIconGetRect(&NOTIFYICONIDENTIFIER { cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: hwnd, uID: 1, guidItem: std::mem::zeroed() }, &mut icon) == 0;
@@ -565,7 +563,7 @@ unsafe fn update(hwnd: HWND) {
         _ => (tr!("Can't reach the site. Trying again soon."), String::new()),
     };
     let page = page();
-    let (listed, screen) = (matches!(page, Setup | Settings), screen());
+    let screen = screen();
     view(|v| v.refresh());
     let Some((texts, buttons, tabs, all, cards, choices)) = APP.with_borrow(|a| a.as_ref().map(|a| ([a.text, a.code], a.buttons, a.tabs, a.rows, a.cards, a.choices))) else { return };
     let visible = |h: HWND, yes: bool| ShowWindow(h, if yes { SW_SHOWNA } else { SW_HIDE });
@@ -586,7 +584,7 @@ unsafe fn update(hwnd: HWND) {
             SetWindowTextW(h, wide(next_says()).as_ptr());
         }
         let here = pages.contains(&page) && match id {
-            CHECK => page != Settings || tab().0 != settings::DATA,
+            CHECK => TAB_ON.get() == Some(0),
             BACK_TO => page != Setup || screen.is_some_and(|s| !s.1),
             RECAP_ON_SITE => view(|v| v.on_site().is_some()) == Some(true),
             _ => true,
@@ -597,11 +595,14 @@ unsafe fn update(hwnd: HWND) {
         SetWindowTextW(h, wide(lang::of(label)).as_ptr());
         visible(h, page == Settings);
     }
-    let (px, rows) = (scale(hwnd), rows().0);
+    let (px, listed, rows) = (scale(hwnd), matches!(page, Setup | Settings), rows().0);
     for (h, r) in all.into_iter().zip(&ROWS) {
         let at = rows.iter().find(|o| o.0.id == r.id).map(|o| o.1);
         if let Some(y) = at {
-            MoveWindow(h, px(20), px(y), px(340), px(r.high()), 0);
+            match r.third() {
+                Some(i) => MoveWindow(h, px(24 + i * 112), px(y), px(108), px(if r.id >= KEYS { 66 } else { 46 }), 0),
+                None => MoveWindow(h, px(20), px(y), px(340), px(r.high()), 0),
+            };
         }
         visible(h, listed && at.is_some() && !matches!(r.what, settings::What::Choice(..)));
         EnableWindow(h, settings::works(r.id, paired()) as i32);
@@ -630,7 +631,7 @@ unsafe fn update(hwnd: HWND) {
             SetWindowTextW(h, wide(&tr!("{0}: {1}", r.label(), on)).as_ptr());
         }
     }
-    if WRITTEN.get() != look::now().fonts || ROOM.get() != pages::room() {
+    if WRITTEN.get() != look::now().fonts {
         layout(hwnd);
     }
     fit(hwnd);
@@ -663,36 +664,34 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
     let [text, muted] = [look.text, look.muted].map(colour);
     let dot = dot(look);
     let page = page();
-    let screen = screen().filter(|_| page == Setup);
-    if page == Settings || screen.is_some() {
-        if let Some((s, first, _)) = screen {
+    if let Some((on, _, picture)) = listed() {
+        if let Some((s, first, _)) = screen().filter(|_| page == Setup) {
             draw::text(c.dc, fonts[TITLE_FONT], text, at(if first { 18 } else { 48 }, 13, 230, 28), DT_LEFT, setup::title(s));
             steps(c, look, px);
-            setup::paint(c, look, px, fonts, s);
         } else {
-            draw::text(c.dc, fonts[TITLE_FONT], text, at(48, 13, 280, 28), DT_LEFT, tr!("Settings"));
+            let [x, y, w, h] = TABS_AT;
+            c.round(at(x, y, w, h), px(look.ctl()) as f32, faint(look.text, 0.07));
         }
-        let ((rows, end), top) = (rows(), row_at());
+        setup::paint(c, look, px, fonts, on, picture);
+        let (rows, end) = rows();
+        let top = picture[1] + picture[3] + 14;
         look.card(c, at(14, top - 4, 352, end - top + 8), px);
         for (i, (r, y)) in rows.iter().enumerate() {
-            if i > 0 {
+            if i > 0 && r.high() > 0 {
                 c.round(rect(px(28), px(*y), px(324), px(1).max(1)), 0.0, Fill::solid(look.line));
             }
             if let settings::What::Choice(..) = r.what {
                 draw::text(c.dc, fonts[TEXT], if settings::works(r.id, paired()) { text } else { muted }, at(28, y + 6, 324, 24), DT_LEFT, r.label());
-                c.round(at(28, y + 34, 324, 32), px(look.ctl()) as f32, Fill { colour: look.text, top: 0.07, low: 0.07 });
+                c.round(at(28, y + 34, 324, 32), px(look.ctl()) as f32, faint(look.text, 0.07));
             }
         }
-        if page == Setup {
-            return;
-        }
-        let tip = match tab().0 {
+        let tip = match on {
+            _ if page == Setup => "",
             settings::DATA => tr!("Sent encrypted, only to Vidyagaems. Delete what was sent on the site, in Settings › Account."),
-            settings::OVERLAY => tr!("Click a shortcut, then press the keys. Backspace: off."),
+            settings::OVERLAY => tr!("Click one, then press the keys. Backspace: off."),
             _ => "",
         };
-        draw::lines(c.dc, fonts[SMALL], muted, at(22, end + if tab().0 == settings::DATA { 9 } else { 7 }, 336, 50), 3, tip);
-        c.round(at(14, 58, 352, 32), px(look.ctl()) as f32, Fill { colour: look.text, top: 0.07, low: 0.07 });
+        draw::lines(c.dc, fonts[SMALL], muted, at(20, end + 9, 340, 50), 2, tip);
         return;
     }
     if page == Details {
@@ -702,16 +701,12 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
     let icon = LoadImageW(GetModuleHandleW(null()), 1 as *const u16, IMAGE_ICON, px(30), px(30), 0);
     DrawIconEx(c.dc, px(14), px(12), icon, px(30), px(30), 0, null_mut(), DI_NORMAL);
     DestroyIcon(icon);
-    draw::text(c.dc, fonts[TITLE_FONT], text, at(54, 9, 246, 20), DT_LEFT, "Vidyagaems Helper");
+    draw::text(c.dc, fonts[BOLD], text, at(54, 9, 246, 20), DT_LEFT, "Vidyagaems Helper");
     c.round(at(54, 34, 8, 8), px(4) as f32, Fill::solid(dot));
     draw::text(c.dc, fonts[SMALL], muted, at(68, 29, 234, 18), DT_LEFT, if HOSTS.get() { line().split(',').next().unwrap_or_default() } else { line() });
     if page == Code {
-        look.card(c, at(14, 98, 352, 72), px);
-        if let Status::Code(Some(Pairing { code, who: Some(who) })) = now() {
-            let left = if c.picture(at(28, 112, 44, 44), px(look.ctl()) as f32, &who.avatar) { 84 } else { 28 };
-            let room = px(352 - left - 10) - draw::width(c.dc, fonts[CODE], &code);
-            draw::text(c.dc, fonts[BOLD], text, rect(px(left), px(98), room, px(72)), DT_LEFT, &who.name);
-        }
+        let who = match now() { Status::Code(Some(p)) => p.who, _ => None };
+        setup::pairing(c, look, px, fonts, who.as_ref().map(|w| (w.name.as_str(), w.avatar.as_path())));
         return;
     }
     pages::home(c, look, px, fonts);
@@ -753,7 +748,7 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
     let label = BUTTONS.iter().find(|b| b.0 == id && b.2.contains(&page())).map_or("", |b| lang::of(b.1));
     let row = settings::find(id);
     let off = d.itemState & ODS_DISABLED != 0;
-    if let Some(r) = row {
+    if let Some(r) = row.filter(|r| r.third().is_none()) {
         c.round(inside(0, px(1)), round, veil(lit / 2.0));
         let (ink, noted) = (if off { muted } else { text }, !r.note.is_empty());
         draw::text(c.dc, fonts[TEXT], ink, if noted { rect(px(8), px(4), c.w - px(60), px(19)) } else { inside(px(8), 0) }, DT_LEFT, r.label());
@@ -765,24 +760,27 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
         let on = on();
         let (w, h) = (px(36), px(20));
         let (x, y) = (r.right - w - px(8), (r.bottom - h) / 2);
-        let (back, front) = if on && !off { (look.accent, look.on_accent()) } else { (look.muted, look.bg) };
+        let (back, front) = if on && !off { (Fill::solid(look.accent), look.on_accent()) } else { (veil(0.22), if look.light { [255; 3] } else { look.muted }) };
         let track = if look.corners == Corners::Sharp { px(2) } else { h / 2 } as f32;
-        c.round(rect(x, y, w, h), track, Fill::solid(back));
+        c.round(rect(x, y, w, h), track, back);
         let knob = h - px(6);
         c.round(rect(if on { x + w - knob - px(3) } else { x + px(3) }, y + px(3), knob, knob), track, Fill::solid(front));
-    } else if let Some(settings::What::Link) = row.map(|r| &r.what) {
-        c.arrow([(r.right - px(14)) as f32, r.bottom as f32 / 2.0], px(4) as f32, px(15) as f32 / 10.0, [1.0, 0.0], look.muted);
     } else if let Some(row) = row {
-        let (value, waits) = (row.value(), id == UNPAIR && unpairing() || keys::waiting().is_some_and(|k| id == KEYS + k));
-        let wide = (draw::width(c.dc, fonts[SMALL], &value) + px(20)).min(r.right - px(28) - draw::width(c.dc, fonts[TEXT], row.label()));
-        let at = rect(r.right - wide - px(8), px(6), wide, r.bottom - px(12));
+        // A button, under what it's for when it says something else
+        let keys = (KEYS..KEYS + 3).contains(&id);
+        let waits = id == UNPAIR && unpairing() || keys && keys::waiting() == Some(id - KEYS);
+        let says = if keys || id == UNPAIR { row.value() } else if row.note.is_empty() { row.label().into() } else { lang::of(row.note).into() };
+        if keys {
+            draw::text(c.dc, fonts[SMALL], muted, rect(0, px(5), c.w, px(18)), DT_CENTER, lang::of(row.note));
+        }
+        let at = rect(px(4), r.bottom - px(38), c.w - px(8), px(30));
         c.round(at, round, if waits { Fill::solid(look.accent) } else { veil(0.07 + lit) });
-        draw::text(c.dc, fonts[SMALL], if waits { colour(look.on_accent()) } else { text }, at, DT_CENTER, &value);
+        c.ring(at, round, px(1) as f32, look.text, 0.1);
+        draw::text(c.dc, fonts[SMALL], if waits { colour(look.on_accent()) } else if off { muted } else { text }, at, DT_CENTER, &says);
     } else {
         match id {
             0 if d.hwndItem == APP.with_borrow(|a| a.as_ref().map_or(null_mut(), |a| a.code)) => {
-                let named = matches!(now(), Status::Code(Some(Pairing { who: Some(_), .. })));
-                draw::text(c.dc, fonts[CODE], text, inside(px(14), 0), if named { DT_RIGHT } else { DT_CENTER }, &says)
+                draw::text(c.dc, fonts[CODE], text, r, DT_CENTER, &says)
             }
             0 => {
                 draw::lines(c.dc, fonts[TEXT], text, r, 2, &says);
@@ -817,7 +815,7 @@ unsafe fn button(hwnd: HWND, d: &DRAWITEMSTRUCT) {
                 c.round(r, round, veil(lit / 2.0));
                 draw::text(c.dc, fonts[SMALL], if hover { text } else { muted }, inside(px(6), 0), DT_CENTER, &format!("{} · {says}", env!("CARGO_PKG_VERSION")));
             }
-            _ if id == NEXT || id == SETTINGS && page() == Code => {
+            NEXT | SETTINGS | SITE | RECAP_ON_SITE => {
                 let label = if id == NEXT { next_says() } else { label };
                 c.round(r, round, Fill::solid(look.accent));
                 c.round(r, round, Fill { colour: look.on_accent(), top: lit, low: lit });
@@ -907,20 +905,55 @@ unsafe fn copy(hwnd: HWND, text: &str) {
     CloseClipboard();
 }
 
-/// Of our icon: only what isn't a setting, those are in the window
+/// A line of our icon's menu, that we draw. It starts as Windows wants it, so that screen readers can say it
+#[repr(C)]
+struct Item {
+    signature: u32,
+    length: u32,
+    text: *const u16,
+    wide: Vec<u16>,
+    says: &'static str,
+    icon: &'static icons::Glyph,
+}
+/// Only what isn't a setting, those are in the window
 unsafe fn menu(hwnd: HWND) {
-    let m = CreatePopupMenu();
-    let add = |id: usize, label: &str| AppendMenuW(m, MF_STRING, id, wide(label).as_ptr());
-    add(OPEN, tr!("Open"));
-    if paired() {
-        add(OVERLAY_OPEN, overlay_says());
+    let (m, look) = (CreatePopupMenu(), look::now());
+    let some = [(OPEN, tr!("Open"), &icons::WINDOW), (OVERLAY_OPEN, overlay_says(), &icons::EYE), (QUIT, tr!("Quit"), &icons::CROSS)];
+    let items: Vec<(usize, Item)> = some.into_iter().filter(|i| i.0 != OVERLAY_OPEN || paired()).map(|(id, says, icon)| {
+        let wide = wide(says);
+        (id, Item { signature: 0xAA0D_F00D, length: wide.len() as u32 - 1, text: wide.as_ptr(), wide, says, icon })
+    }).collect();
+    for (id, item) in &items {
+        AppendMenuW(m, MF_OWNERDRAW, *id, (&raw const *item).cast());
     }
-    add(QUIT, tr!("Quit"));
+    let back = CreateSolidBrush(colour(look.surface));
+    SetMenuInfo(m, &MENUINFO { cbSize: size_of::<MENUINFO>() as u32, fMask: MIM_BACKGROUND, hbrBack: back, ..std::mem::zeroed() });
     let mut at = POINT { x: 0, y: 0 };
     GetCursorPos(&mut at);
     SetForegroundWindow(hwnd); // else it stays open when you click elsewhere
     TrackPopupMenu(m, TPM_RIGHTBUTTON, at.x, at.y, 0, hwnd, null());
     DestroyMenu(m);
+    DeleteObject(back);
+}
+unsafe fn measure(hwnd: HWND, m: &mut MEASUREITEMSTRUCT) {
+    let (px, item, dc) = (scale(hwnd), &*(m.itemData as *const Item), GetDC(hwnd));
+    m.itemWidth = (px(60) + draw::width(dc, fonts()[TEXT], item.says)) as u32;
+    m.itemHeight = px(36) as u32;
+    ReleaseDC(hwnd, dc);
+}
+unsafe fn menu_item(hwnd: HWND, d: &DRAWITEMSTRUCT) {
+    let (px, look, item, r) = (scale(hwnd), look::now(), &*(d.itemData as *const Item), d.rcItem);
+    let Some(mut c) = Canvas::new(r.right - r.left, r.bottom - r.top) else { return };
+    let all = rect(0, 0, c.w, c.h);
+    c.round(all, 0.0, Fill::solid(look.surface));
+    let on = d.itemState & ODS_SELECTED != 0;
+    if on {
+        c.round(rect(px(4), px(2), c.w - px(8), c.h - px(4)), px(look.ctl()) as f32, Fill::solid(look.accent));
+    }
+    let ink = if on { look.on_accent() } else { look.text };
+    parts::icon(&mut c, rect(px(10), px(5), px(26), px(26)), item.icon, if on { ink } else { look.accent });
+    draw::text(c.dc, fonts()[TEXT], colour(ink), RECT { left: px(44), ..all }, DT_LEFT, item.says);
+    BitBlt(d.hDC, r.left, r.top, c.w, c.h, c.dc, 0, 0, SRCCOPY);
 }
 
 unsafe fn chosen(hwnd: HWND, id: usize) {
@@ -1112,6 +1145,14 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             EndPaint(hwnd, &p);
         }
         WM_ERASEBKGND => return 1,
+        WM_MEASUREITEM => {
+            measure(hwnd, &mut *(l as *mut MEASUREITEMSTRUCT));
+            return 1;
+        }
+        WM_DRAWITEM if w == 0 && (*(l as *const DRAWITEMSTRUCT)).CtlType == ODT_MENU => {
+            menu_item(hwnd, &*(l as *const DRAWITEMSTRUCT));
+            return 1;
+        }
         WM_DRAWITEM => {
             button(hwnd, &*(l as *const DRAWITEMSTRUCT));
             return 1;

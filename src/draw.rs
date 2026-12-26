@@ -1,4 +1,5 @@
 // Drawing with Windows itself (GDI): shapes, text, the site's fonts, and the icon with its dot. The window's colours: look.rs.
+use crate::icons::Glyph;
 use crate::win::wide;
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -234,6 +235,21 @@ impl Canvas {
             blend(p, colour, (0.5 - far).clamp(0.0, 1.0));
         }
     }
+    /// A small drawing (icons.rs) that fills it
+    pub fn glyph(&mut self, g: &Glyph, colour: Rgb) {
+        let (w, s) = (self.w, self.w.min(self.h) as f32 / 24.0);
+        let line = |[x, y]: [f32; 2], a: [f32; 2], b: [f32; 2]| {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let t = (((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+            (x - a[0] - dx * t).hypot(y - a[1] - dy * t)
+        };
+        for (i, p) in self.px().iter_mut().enumerate() {
+            let at = [((i as i32 % w) as f32 + 0.5) / s, ((i as i32 / w) as f32 + 0.5) / s];
+            let lines = g.lines.iter().flat_map(|l| l.windows(2)).map(|l| line(at, l[0], l[1]));
+            let rounds = g.rounds.iter().map(|r| ((at[0] - r[0]).hypot(at[1] - r[1]) - r[2]).abs());
+            blend(p, colour, (0.5 - (lines.chain(rounds).fold(99.0, f32::min) - 1.1) * s).clamp(0.0, 1.0));
+        }
+    }
     /// A gear in the middle, `reach` from its centre to the end of its teeth
     pub fn gear(&mut self, reach: f32, colour: Rgb) {
         let (w, h) = (self.w, self.h);
@@ -276,8 +292,8 @@ impl Canvas {
     }
 }
 
-/// Fills it with a picture from a file (PNG, JPEG), with Windows' own reader
-unsafe fn drawn(c: &Canvas, file: &Path) -> bool {
+/// Fills it with a picture from a file (PNG, JPEG), with Windows' own reader. What doesn't fit is cut off
+pub unsafe fn drawn(c: &Canvas, file: &Path) -> bool {
     static READY: Once = Once::new();
     READY.call_once(|| {
         let mut token = 0;
@@ -291,7 +307,12 @@ unsafe fn drawn(c: &Canvas, file: &Path) -> bool {
     if done {
         plus::GdipSetInterpolationMode(to, plus::InterpolationModeHighQualityBicubic);
         plus::GdipSetPixelOffsetMode(to, plus::PixelOffsetModeHalf);
-        done = plus::GdipDrawImageRectI(to, from.cast(), 0, 0, c.w, c.h) == 0;
+        let (mut w, mut h) = (0, 0);
+        plus::GdipGetImageWidth(from.cast(), &mut w);
+        plus::GdipGetImageHeight(from.cast(), &mut h);
+        let by = (c.w as f32 / w.max(1) as f32).max(c.h as f32 / h.max(1) as f32);
+        let (w, h) = ((w as f32 * by).ceil() as i32, (h as f32 * by).ceil() as i32);
+        done = plus::GdipDrawImageRectI(to, from.cast(), (c.w - w) / 2, (c.h - h) / 2, w, h) == 0;
         plus::GdipDeleteGraphics(to);
     }
     plus::GdipDisposeImage(from.cast());

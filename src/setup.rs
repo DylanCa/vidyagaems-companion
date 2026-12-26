@@ -1,8 +1,11 @@
 // The setup: a few screens with the settings of settings.rs that matter, each with a picture of what they do. tray.rs shows it before
 // anything else, and again, only its screens with something new, when a setting to opt in or out of is added: give that one the next number.
-use crate::draw::{self, colour, rect, Canvas, Fill, Rgb};
+// The tabs of the settings page have the same pictures, in the same order.
+use crate::draw::{self, rect, Canvas, Fill};
+use crate::icons;
 use crate::lang::tr;
 use crate::look::Look;
+use crate::parts::{self, corners, faint, framed, game, lines, Fonts, Px, PANEL, WHITE};
 use crate::settings::*;
 use crate::tray::*;
 use crate::{keep, overlay, win};
@@ -39,73 +42,61 @@ pub fn title(screen: usize) -> &'static str {
     }
 }
 
-/// Where the picture is, before the screen's scale: it takes the room its rows leave
-pub fn picture(screen: usize) -> [i32; 4] {
-    let rows: i32 = rows(screen).iter().map(|r| r.high()).sum();
-    [14, 58, 352, HEIGHT_SETUP - 56 - 22 - 58 - rows]
+/// Where the picture is, before the screen's scale: it takes the room its rows leave, down to `end`
+pub fn picture(rows: &[&Row], end: i32) -> [i32; 4] {
+    [14, 58, 352, end - 58 - 22 - rows.iter().map(|r| r.high()).sum::<i32>()]
 }
-type Px<'a> = &'a dyn Fn(i32) -> i32;
-
-pub unsafe fn paint(c: &mut Canvas, look: &Look, px: Px, fonts: [HFONT; 6], screen: usize) {
-    let [x, y, w, h] = picture(screen);
+pub unsafe fn paint(c: &mut Canvas, look: &Look, px: Px, fonts: Fonts, screen: usize, at: [i32; 4]) {
     if screen == 1 {
-        return sent(c, look, px, fonts, [x, y, w, h]);
+        return sent(c, look, px, fonts, at);
     }
-    let Some(mut s) = c.part(rect(px(x), px(y), px(w), px(h))) else { return };
-    let all = rect(0, 0, s.w, s.h);
-    game(&mut s, all);
-    match screen {
-        0 => taskbar(&mut s, look, px, fonts),
-        2 => played(&mut s, look, px),
-        _ => overlay::sample(&s, px(96), px(10)),
-    }
-    corners(c, &s, [px(x), px(y)], px(look.radius()) as f32);
-    c.ring(rect(px(x), px(y), px(w), px(h)), px(look.radius()) as f32, px(1) as f32, look.text, 0.14);
-}
-/// Puts `s` on `c`, with round corners
-unsafe fn corners(c: &mut Canvas, s: &Canvas, at: [i32; 2], round: f32) {
-    let (w, h) = (s.w, s.h);
-    let Some((mut under, mut over)) = c.part(rect(at[0], at[1], w, h)).zip(s.part(rect(0, 0, w, h))) else { return };
-    let over = over.px();
-    for (i, p) in under.px().iter_mut().enumerate() {
-        let (x, y) = (i as i32 % w, i as i32 / w);
-        let (dx, dy) = (x.min(w - 1 - x) as f32 + 0.5, y.min(h - 1 - y) as f32 + 0.5);
-        let a = if dx < round && dy < round { (round - (round - dx).hypot(round - dy) + 0.5).clamp(0.0, 1.0) } else { 1.0 };
-        for (u, o) in p.iter_mut().zip(over[i]).take(3) {
-            *u = (*u as f32 + (o as f32 - *u as f32) * a) as u8;
+    framed(c, look, px, at, |s| {
+        game(s);
+        match screen {
+            0 => taskbar(s, look, px, fonts),
+            2 => played(s, look, px),
+            _ => overlay::sample(s, px(96), px(10)),
         }
-    }
-    BitBlt(c.dc, at[0], at[1], w, h, under.dc, 0, 0, SRCCOPY);
+    });
 }
-
-/// Any game: a sky at dusk, its sun, and hills one behind the other
-fn game(c: &mut Canvas, r: RECT) {
-    let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
-    let mix = |a: Rgb, b: Rgb, t: f32| -> Rgb { std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t.clamp(0.0, 1.0)) as u8) };
-    let wide = c.w;
-    for (i, p) in c.px().iter_mut().enumerate() {
-        let (x, y) = ((i as i32 % wide) as f32 / w, (i as i32 / wide) as f32 / h);
-        let mut ink = mix([0x2b, 0x1f, 0x52], [0xd8, 0x6a, 0x3c], y * 1.35);
-        let sun = ((x - 0.36) * w / h).hypot(y - 0.56);
-        ink = mix(ink, [0xff, 0xd9, 0x8a], if sun < 0.13 { 1.0 } else { 0.55 * (1.0 - (sun - 0.13) / 0.4).clamp(0.0, 1.0) });
-        for (top, high, turns, from, hill) in [(0.6, 0.07, 9.0, 0.4, [0x6b, 0x35, 0x55]), (0.72, 0.06, 6.0, 2.2, [0x3d, 0x23, 0x45]), (0.86, 0.05, 4.0, 4.4, [0x1c, 0x13, 0x2b])] {
-            let edge = top + high * ((x * turns + from as f32).sin() + 0.5 * (x * turns * 2.3 + from as f32).sin());
-            ink = mix(ink, hill, (y - edge) * h + 0.5);
+/// Where the code is in the next picture: in a window of its own, for screen readers
+pub const CODE_AT: [i32; 4] = [72, 214, 236, 52];
+/// The site, that asks if it's the same code, and the same name and avatar when it knows who is there
+pub unsafe fn pairing(c: &mut Canvas, look: &Look, px: Px, fonts: Fonts, who: Option<(&str, &std::path::Path)>) {
+    framed(c, look, px, [14, 58, 352, 356], |s| {
+        game(s);
+        let (x, y, w, h) = (px(26), px(30), s.w - px(52), s.h - px(30));
+        s.round(rect(x, y, w, h + px(20)), px(10) as f32, Fill::solid(look.bg));
+        for i in 0..3 {
+            s.round(rect(x + px(12) + i * px(12), y + px(11), px(6), px(6)), px(3) as f32, faint(look.text, 0.3));
         }
-        *p = [ink[2], ink[1], ink[0], 0];
-    }
+        s.round(rect(x + px(56), y + px(7), w - px(68), px(14)), px(7) as f32, faint(look.text, 0.1));
+        for i in 0..9 {
+            let (wide, high) = ((w - px(36)) / 3, px(90));
+            s.round(rect(x + px(12) + i % 3 * (wide + px(6)), y + px(34) + i / 3 * (high + px(6)), wide, high), px(6) as f32, faint(look.text, 0.05));
+        }
+        let ask = rect(px(46), px(88), px(260), px(190));
+        let round = px(look.radius()) as f32;
+        s.round(ask, round, Fill::solid(look.surface));
+        s.ring(ask, round, px(1) as f32, look.text, 0.16);
+        let ink = draw::colour(look.text);
+        if let Some((name, avatar)) = who {
+            let wide = draw::width(s.dc, fonts[BOLD], name).min(px(180));
+            let left = ask.left + (px(260) - wide - px(46)) / 2;
+            let seen = s.picture(rect(left, px(102), px(36), px(36)), px(look.ctl()) as f32, avatar);
+            draw::text(s.dc, fonts[BOLD], ink, rect(left + if seen { px(46) } else { px(23) }, px(102), wide + px(2), px(36)), DT_LEFT, name);
+        } else {
+            parts::icon(s, rect(ask.left + px(108), px(98), px(44), px(44)), &icons::WINDOW, look.accent);
+        }
+        for (i, says, back, ink) in [(0, tr!("No"), faint(look.text, 0.1), look.muted), (1, tr!("Yes"), Fill::solid(look.accent), look.on_accent())] {
+            let r = rect(ask.left + px(14) + i * px(121), ask.bottom - px(50), px(111), px(36));
+            s.round(r, px(look.ctl()) as f32, back);
+            draw::text(s.dc, fonts[BUTTON], draw::colour(ink), r, DT_CENTER, says);
+        }
+    });
 }
-/// Lines in place of text
-fn lines(c: &mut Canvas, px: Px, at: [i32; 2], wide: &[i32], ink: Rgb) {
-    for (i, w) in wide.iter().enumerate() {
-        c.round(rect(at[0], at[1] + px(9) * i as i32, px(*w), px(4)), px(2) as f32, Fill { colour: ink, top: 0.8, low: 0.8 });
-    }
-}
-const PANEL: Rgb = [0x11, 0x13, 0x15];
-const WHITE: Rgb = [0xec, 0xee, 0xef];
-
 /// The desktop, with our icon beside the clock
-unsafe fn taskbar(c: &mut Canvas, look: &Look, px: Px, fonts: [HFONT; 6]) {
+unsafe fn taskbar(c: &mut Canvas, look: &Look, px: Px, fonts: Fonts) {
     let (w, h, high) = (c.w, c.h, px(38));
     c.round(rect(0, h - high, w, high), 0.0, Fill { colour: PANEL, top: 0.88, low: 0.88 });
     for i in 0..4 {
@@ -140,27 +131,15 @@ unsafe fn taskbar(c: &mut Canvas, look: &Look, px: Px, fonts: [HFONT; 6]) {
 }
 
 /// A card for each group, as the site has it. Faded: it isn't sent
-unsafe fn sent(c: &mut Canvas, look: &Look, px: Px, fonts: [HFONT; 6], [x, y, w, h]: [i32; 4]) {
+unsafe fn sent(c: &mut Canvas, look: &Look, px: Px, fonts: Fonts, [x, y, w, h]: [i32; 4]) {
     let cards = [(tr!("Now playing"), "DOOM Eternal"), (tr!("Today"), "2 h 45"), (tr!("Achievements"), "36 / 50"), (tr!("Friends' activity"), "Robin: 100%")];
     let (wide, high) = ((w - 10) / 2, (h - 10) / 2);
     for (i, (what, says)) in cards.into_iter().enumerate() {
         let on = keep::sends() && keep::group(i);
         let (left, top) = (x + (i as i32 % 2) * (wide + 10), y + (i as i32 / 2) * (high + 10));
-        let r = rect(px(left), px(top), px(wide), px(high));
-        let fade = |ink: Rgb| if on { colour(ink) } else { colour(std::array::from_fn(|k| (look.bg[k] as f32 * 0.68 + ink[k] as f32 * 0.32) as u8)) };
-        if on {
-            look.card(c, r, px);
-        } else {
-            c.ring(r, px(look.radius()) as f32, px(1) as f32, look.text, 0.12);
-        }
-        let dot = if on { look.green() } else { look.muted };
-        c.round(rect(px(left + 14), px(top + 20), px(7), px(7)), px(4) as f32, if on { Fill::solid(dot) } else { Fill { colour: dot, top: 0.4, low: 0.4 } });
-        draw::text(c.dc, fonts[SMALL], fade(look.muted), rect(px(left + 27), px(top + 14), px(wide - 34), px(18)), DT_LEFT, what);
-        draw::text(c.dc, fonts[BOLD], fade(look.text), rect(px(left + 14), px(top + 38), px(wide - 24), px(24)), DT_LEFT, says);
+        parts::says(c, look, px, fonts, [left, top, wide, high], look.green(), on, what, says);
         if i == 2 {
-            let bar = |c: &mut Canvas, w: i32, ink: Rgb, much: f32| c.round(rect(px(left + 14), px(top + 68), px(w), px(5)), px(3) as f32, Fill { colour: ink, top: much, low: much });
-            bar(c, wide - 28, look.text, 0.12);
-            bar(c, (wide - 28) * 36 / 50, look.accent, if on { 1.0 } else { 0.25 });
+            parts::bar(c, px, [left + 14, top + 68, wide - 28], 0.72, faint(look.text, 0.12), faint(look.accent, if on { 1.0 } else { 0.25 }));
         }
         let room = high - 98;
         if room >= 50 {
@@ -171,35 +150,24 @@ unsafe fn sent(c: &mut Canvas, look: &Look, px: Px, fonts: [HFONT; 6], [x, y, w,
 
 /// What a card's group looks like: the game, the week, what was unlocked, the friends
 unsafe fn drawn(c: &mut Canvas, look: &Look, px: Px, group: usize, [x, y, w, h]: [i32; 4], much: f32) {
-    let ink = |colour: Rgb, much: f32| Fill { colour, top: much, low: much };
     match group {
         0 => {
             let Some(mut art) = Canvas::new(px(w), px(h)) else { return };
-            let all = rect(0, 0, art.w, art.h);
-            game(&mut art, all);
-            art.round(all, 0.0, ink(look.bg, 1.0 - much));
+            game(&mut art);
+            art.round(rect(0, 0, art.w, art.h), 0.0, faint(look.bg, 1.0 - much));
             corners(c, &art, [px(x), px(y)], px(8) as f32);
         }
-        1 => {
-            for (i, tall) in [35, 60, 20, 45, 80, 30, 100].into_iter().enumerate() {
-                let (step, tall) = ((w + 6) / 7, h * tall / 100);
-                let colour = if i == 6 { look.accent } else { look.text };
-                c.round(rect(px(x + i as i32 * step), px(y + h - tall), px(step - 6), px(tall)), px(4) as f32, ink(colour, if i == 6 { much } else { 0.2 * much }));
-            }
-        }
+        1 => parts::week(c, look, px, [x, y, w, h], [0.35, 0.6, 0.2, 0.45, 0.8, 0.3, 1.0], much),
         2 => {
             let side = (w - 18) / 4;
-            for i in 0..4 * ((h + 6) / (side + 6)).min(2) {
-                let r = rect(px(x + i % 4 * (side + 6)), px(y + i / 4 * (side + 6)), px(side), px(side));
-                c.round(r, px(6) as f32, if i < 5 { ink(look.accent, much) } else { ink(look.text, 0.12 * much) });
-            }
+            parts::squares(c, look, px, [x, y, side], [4, ((h + 6) / (side + 6)).min(2)], 5, much);
         }
         _ => {
             for (i, back) in [[0x5c, 0xc9, 0x78], [0x6f, 0xb1, 0xe0], [0xd8, 0x6a, 0x3c]].into_iter().take((h as usize + 8) / 32).enumerate() {
                 let top = y + i as i32 * 32;
-                c.round(rect(px(x), px(top), px(24), px(24)), px(6) as f32, ink(back, much));
-                c.round(rect(px(x + 32), px(top + 5), px(76 - 14 * i as i32), px(5)), px(2) as f32, ink(look.text, 0.5 * much));
-                c.round(rect(px(x + 32), px(top + 14), px(46 + 10 * i as i32), px(5)), px(2) as f32, ink(look.text, 0.2 * much));
+                c.round(rect(px(x), px(top), px(24), px(24)), px(6) as f32, faint(back, much));
+                c.round(rect(px(x + 32), px(top + 5), px(76 - 14 * i as i32), px(5)), px(2) as f32, faint(look.text, 0.5 * much));
+                c.round(rect(px(x + 32), px(top + 14), px(46 + 10 * i as i32), px(5)), px(2) as f32, faint(look.text, 0.2 * much));
             }
         }
     }
@@ -259,7 +227,7 @@ mod tests {
         for s in SCREENS {
             assert!(s.iter().all(|r| find(r.0).is_some()));
             let high: i32 = s.iter().filter_map(|r| find(r.0)).map(Row::high).sum();
-            assert!(HEIGHT_SETUP - 56 - 22 - 58 - high >= 180, "{high}");
+            assert!(HEIGHT - 56 - 22 - 58 - high >= 180, "{high}");
         }
     }
 }

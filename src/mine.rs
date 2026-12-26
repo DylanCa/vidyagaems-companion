@@ -1,9 +1,10 @@
 // What this PC knows about your last session, for our window only: how long, what you unlocked, the game so far, from Steam's own
 // files. None of it needs the site, and nothing is sent from here (that's link.rs). Read while the window shows and when a game closes.
 use crate::lang::{self, tr};
-use crate::details::{fact, long, Row};
+use crate::details::{fact, Dot, Row, To};
+use crate::icons;
 use crate::sent::{self, hours};
-use crate::sessions::{self, Session};
+use crate::sessions::{self, Session, Spent};
 use crate::steam::{self, Game, Steam, STEAMID64_BASE};
 use crate::{keep, library, tray, win};
 use std::collections::{HashMap, HashSet};
@@ -184,21 +185,35 @@ impl Mine {
         let s = self.find(app, start).filter(|s| self.playing.as_ref() != Some(s) && s.end >= s.start + ON_SITE_MIN)?;
         Some(format!("/sessions?u={}&recap={app}&day={}", keep::me()?, win::day(s.start)))
     }
-    /// A session's title, when it was, and all of it
+    /// How long a session was, in seconds, and what of it was really in the game
+    pub fn lasted(&self, app: u32, start: u64) -> Option<(u64, Option<Spent>)> {
+        self.find(app, start).map(|s| (s.end - s.start, s.spent))
+    }
+    /// The last seven days, today last: seconds played, and how many achievements
+    pub fn week(&self, now: u64) -> [(u64, usize); 7] {
+        let mut days = [(0, 0); 7];
+        let of = |at: u64| (win::local(now) / DAY).checked_sub(win::local(at) / DAY).filter(|d| *d < 7).map(|d| 6 - d as usize);
+        for s in self.sessions.iter().chain(&self.playing) {
+            if let Some(d) = of(s.start) {
+                days[d].0 += s.end - s.start;
+            }
+        }
+        for d in self.unlocks.iter().filter_map(|u| of(u.at)) {
+            days[d].1 += 1;
+        }
+        days
+    }
+    /// A session's title, when it was, and the rest of it
     pub fn recap(&self, app: u32, start: u64, now: u64) -> (String, String, Vec<Row>) {
         let Some(s) = self.find(app, start) else { return (name(app), String::new(), vec![]) };
         let going = self.playing.as_ref() == Some(s);
         let when = format!("{}, {}", day(s.start, now), if going { tr!("since {0}", win::date(s.start).1) } else { from_to(s) });
-        let mut out = vec![fact(if going { tr!("Played so far") } else { tr!("Played") }, long(s.end - s.start))];
-        if let Some(w) = s.spent {
-            let some = [(tr!("In the game"), w.front), (tr!("In another window"), w.back), (tr!("Away"), w.away)];
-            out.extend(some.into_iter().filter(|w| w.1 > 0).map(|(what, n)| fact(what, long(n))));
-        }
+        let mut out = vec![];
         let mut got = self.unlocked_in(s);
         got.sort_by_key(|u| u.at);
         if !got.is_empty() {
             out.push(Row::Head(tr!("Unlocked: {0}", got.len())));
-            out.extend(got.iter().map(|u| fact(u.name.clone(), win::date(u.at).1)));
+            out.extend(got.iter().map(|u| Row::Link { icon: Some((Dot::Accent, &icons::TROPHY)), left: u.name.clone(), right: win::date(u.at).1, under: String::new(), to: To::Nowhere }));
         }
         let progress = self.progress.get(&app).filter(|p| p.1 > 0);
         let next = sent::with(|s| s.next.get(&app).cloned()).filter(|_| progress.is_none_or(|p| p.0 < p.1));
@@ -241,13 +256,24 @@ mod tests {
         let (title, when, rows) = some().recap(9001, 1_700_000_002, 1_700_004_000);
         assert_eq!(title, "Portal 2");
         assert!(when.contains(" to "), "{when}");
-        let time = |t| win::date(t).1;
+        let got = |name: &str, at| Row::Link { icon: Some((Dot::Accent, &icons::TROPHY)), left: name.into(), right: win::date(at).1, under: String::new(), to: To::Nowhere };
         assert_eq!(rows, [
-            fact("Played", "1.0 h"), fact("In the game", "50 min"), fact("In another window", "10 min"),
-            Row::Head("Unlocked: 2".into()), fact("Early", time(1_700_001_000)), fact("Late", time(1_700_003_650)),
+            Row::Head("Unlocked: 2".into()), got("Early", 1_700_001_000), got("Late", 1_700_003_650),
             Row::Head("The game so far".into()), fact("Achievements", "3 of 5"), Row::Bar(3, 5), fact("Played in all", hours(90)), Row::Fact("Next".into(), String::new(), "Still Alive".into()),
         ]);
         assert!(some().recap(9001, 5, 1_700_004_000).2.is_empty());
+        let (all, spent) = some().lasted(9001, 1_700_000_002).unwrap();
+        assert_eq!((all, spent.map(|s| s.back)), (3600, Some(600)));
+    }
+
+    #[test]
+    fn counts_the_week() {
+        let mut m = some();
+        let now = 1_700_004_000;
+        assert_eq!(m.week(now).iter().fold((0, 0), |a, d| (a.0 + d.0, a.1 + d.1)), (4200, 3), "not what has no date");
+        m.playing = Some(Session { app: 9002, start: now - 60, end: now, spent: None });
+        assert!(m.week(now)[6].0 >= 60);
+        assert_eq!(m.week(now + 8 * DAY), [(0, 0); 7]);
     }
 
     #[test]

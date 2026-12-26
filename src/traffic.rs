@@ -216,43 +216,32 @@ pub fn size(bytes: u64) -> String {
 fn or_none(n: Option<String>) -> String {
     n.unwrap_or_else(|| "–".into())
 }
-/// In all, today, a second, and the time an answer takes
+/// In all, a second, and the time an answer takes
 pub struct Said {
     pub since: String,
     pub sent: String,
     pub got: String,
-    pub today: String,
     pub pace: String,
     pub answer: String,
 }
 pub fn said() -> Said {
-    let (t, today) = (with(|c| c.now.clone()), today());
+    let t = with(|c| c.now.clone());
     Said {
         since: if t.since > 0 { win::date(t.since).0 } else { String::new() },
         sent: size(t.ever.sent),
         got: size(t.ever.got),
-        today: size(t.on(today).all()),
         pace: or_none(t.pace().map(|n| tr!("{0}/s", size(n)))),
         answer: or_none(t.answer().map(|n| tr!("{0} ms", lang::thousands(n)))),
     }
 }
-/// The page behind it
+/// The page behind it, under what was sent and received in all
 pub fn rows() -> Vec<Row> {
     let (t, s) = (with(|c| c.now.clone()), said());
-    let today = t.on(today());
-    let mut out = vec![Row::Head(tr!("In all").into()), fact(tr!("Sent"), s.sent), fact(tr!("Received"), s.got)];
+    let mut out = vec![fact(tr!("Today"), size(t.on(today()).all()))];
     if t.updates > 0 {
         out.push(Row::Fact(tr!("Updates of the helper").into(), size(t.updates), tr!("Part of what was received, from GitHub").into()));
     }
-    out.extend([
-        Row::Head(tr!("Today").into()),
-        fact(tr!("Sent"), size(today.sent)),
-        fact(tr!("Received"), size(today.got)),
-        Row::Head(tr!("On average").into()),
-        Row::Fact(tr!("Data per day").into(), size(t.per_day(win::now())), tr!("Since {0}, without updates", s.since)),
-        Row::Fact(tr!("Data per second").into(), s.pace, tr!("While connected, without updates").into()),
-        Row::Fact(tr!("Answer time").into(), s.answer, tr!("How long the site takes to answer").into()),
-    ]);
+    out.extend([fact(tr!("Data per day"), size(t.per_day(win::now()))), fact(tr!("Data per second"), s.pace), fact(tr!("Answer time"), s.answer)]);
     out
 }
 

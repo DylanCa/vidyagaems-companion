@@ -1,6 +1,6 @@
 [package]
 name = "vidyagaems-helper"
-version = "2.15.0"
+version = "2.16.0"
 description = "Reads your Steam games, playtime and achievements on this PC and sends them to Vidyagaems"
 edition = "2021"
 license = "MIT"
