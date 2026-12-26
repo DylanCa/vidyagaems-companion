@@ -9,6 +9,7 @@
 mod chime;
 mod details;
 mod draw;
+mod guest;
 mod keep;
 mod keys;
 mod lang;

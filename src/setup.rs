@@ -115,12 +115,12 @@ unsafe fn taskbar(c: &mut Canvas, look: &Look, px: Px, fonts: [HFONT; 6]) {
     for i in 0..3 {
         c.round(rect(px(48) + i * px(26), h - high / 2 - px(8), px(16), px(16)), px(4) as f32, Fill { colour: WHITE, top: 0.22, low: 0.22 });
     }
-    draw::text(c.dc, fonts[SMALL], draw::TEXT, rect(w - px(60), h - high, px(50), high), DT_CENTER, &win::date(win::now()).1);
+    draw::text(c.dc, fonts[SMALL], draw::TEXT, rect(w - px(74), h - high, px(66), high), DT_CENTER, &win::date(win::now()).1);
     if !win::starts_with_windows() {
         return;
     }
     let icon = draw::icon(px(24), draw::GREEN);
-    DrawIconEx(c.dc, w - px(92), h - high / 2 - px(12), icon, px(24), px(24), 0, std::ptr::null_mut(), DI_NORMAL);
+    DrawIconEx(c.dc, w - px(102), h - high / 2 - px(12), icon, px(24), px(24), 0, std::ptr::null_mut(), DI_NORMAL);
     DestroyIcon(icon);
     // Its new version, on its own
     if keep::updates() {
