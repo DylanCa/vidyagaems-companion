@@ -67,7 +67,7 @@ pub unsafe fn update() {
     SetTimer(hwnd, 1, TICK, None);
 }
 /// Are animations on in Windows?
-unsafe fn moves() -> bool {
+pub unsafe fn moves() -> bool {
     let mut on = 1i32;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0);
     on != 0
