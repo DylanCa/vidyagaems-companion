@@ -21,6 +21,7 @@
 //                                                               visit   a small picture that crosses the screen once (visit.rs)
 // The site can't change anything else here: the settings are only in our window (tray.rs).
 // While "send data" is off, or when Steam is signed in to another account than the paired one, the site is only told that Steam isn't running.
+use crate::guest;
 use crate::library;
 use crate::look;
 use crate::news::{Activity, Playtime};
@@ -373,6 +374,7 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
             Some("overlay" | "icon") if mine.is_some() => overlay::hear(&m),
             Some("look") if mine.is_some() => look::hear(&m),
             Some("visit") if mine.is_some() => visit::hear(&m),
+            Some("guest") if mine.is_some() => guest::hear(&m),
             Some("unpaired") => return End::Unpaired,
             Some("sessions") => (since, news) = (Some(m["since"].as_u64().unwrap_or(0)), u32::MAX),
             Some("facts") => wanted = m["appids"].as_array().into_iter().flatten().filter_map(|a| u32::try_from(a.as_u64()?).ok()).take(1000).collect(),
@@ -443,6 +445,11 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
         if mine.is_some() && (overlaid != Some(open) || finished.is_some() || press.is_some()) {
             overlaid = Some(open);
             if say(ws, json!({ "t": "overlay", "open": open, "finished": finished, "press": press })).is_err() {
+                return End::Lost;
+            }
+        }
+        if let Some(petted) = guest::said().filter(|_| mine.is_some()) {
+            if say(ws, petted).is_err() {
                 return End::Lost;
             }
         }

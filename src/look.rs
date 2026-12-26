@@ -84,7 +84,7 @@ const MIDNIGHT: Look = Look {
 fn font(v: &Value) -> usize {
     ["inter", "nunito", "lora", "mono", "pixel"].iter().position(|f| v["font"] == *f).unwrap_or(0)
 }
-fn rgb(v: &Value) -> Option<Rgb> {
+pub fn rgb(v: &Value) -> Option<Rgb> {
     update::bytes(v.as_str()?.strip_prefix('#')?)?.try_into().ok()
 }
 impl Popup {

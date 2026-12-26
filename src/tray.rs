@@ -10,7 +10,7 @@ use crate::look::{self, Corners, Look};
 use crate::pages::{self, Of, View};
 use crate::win::{self, wide};
 use crate::settings::{self, ROWS, TABS};
-use crate::{details, keep, mine, keys, overlay, setup, traffic, update};
+use crate::{details, guest, keep, mine, keys, overlay, setup, traffic, update};
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::Sender;
@@ -153,6 +153,7 @@ thread_local! {
     /// What was opened, over Home
     static OPENED: RefCell<Option<View>> = const { RefCell::new(None) };
     /// A recap opened by itself: since when the mouse isn't on it
+    static HOSTS: Cell<bool> = const { Cell::new(false) };
     static PASSING: Cell<Option<Instant>> = const { Cell::new(None) };
     /// The button under the mouse
     static HOVER: Cell<HWND> = const { Cell::new(null_mut()) };
@@ -470,6 +471,44 @@ pub fn visible(hwnd: isize) -> bool {
     unsafe { IsWindowVisible(hwnd as HWND) != 0 && IsIconic(hwnd as HWND) == 0 }
 }
 
+/// Someone is on the window's first card (guest.rs): only while that page shows, beside the first word of line()
+const GUEST: usize = 2;
+fn welcomes(hwnd: HWND) -> bool {
+    visible(hwnd as isize) && page() == Home && matches!(now(), Status::Sending | Status::Idle)
+}
+unsafe fn guest_area(hwnd: HWND) -> RECT {
+    let ([x, y, w, h], px) = (guest::AREA, scale(hwnd));
+    rect(px(x), px(y), px(w), px(h))
+}
+unsafe fn guest_at(hwnd: HWND, at: POINT) -> bool {
+    let r = guest_area(hwnd);
+    HOSTS.get() && guest::is_at(at.x - r.left, at.y - r.top, [r.right - r.left, r.bottom - r.top], scale(hwnd)(96))
+}
+unsafe fn hosts(hwnd: HWND, on: bool) {
+    HOSTS.set(on);
+    render(hwnd);
+    InvalidateRect(hwnd, null(), 0);
+}
+unsafe fn guest_moves(hwnd: HWND) {
+    match guest::next().filter(|_| welcomes(hwnd)) {
+        Some(ms) => {
+            SetTimer(hwnd, GUEST, ms, None);
+        }
+        None => {
+            hosts(hwnd, false);
+            KillTimer(hwnd, GUEST);
+        }
+    }
+    InvalidateRect(hwnd, &guest_area(hwnd), 0);
+}
+unsafe fn paint_guest(hwnd: HWND, dc: HDC, all: &Canvas) {
+    let (r, look, font) = (guest_area(hwnd), look::now(), fonts()[SMALL]);
+    let Some(mut c) = all.part(r) else { return };
+    guest::paint(&mut c, scale(hwnd)(96), |c, name, room, left| draw::text(c.dc, font, colour(look.text), room, if left { DT_RIGHT } else { DT_LEFT }, name));
+    BitBlt(dc, r.left, r.top, c.w, c.h, c.dc, 0, 0, SRCCOPY);
+    ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
+}
+
 fn line() -> &'static str {
     match now() {
         Status::Connecting => tr!("Connecting…"),
@@ -665,7 +704,7 @@ unsafe fn paint(c: &mut Canvas, look: &Look, px: &dyn Fn(i32) -> i32) {
     DestroyIcon(icon);
     draw::text(c.dc, fonts[TITLE_FONT], text, at(54, 9, 246, 20), DT_LEFT, "Vidyagaems Helper");
     c.round(at(54, 34, 8, 8), px(4) as f32, Fill::solid(dot));
-    draw::text(c.dc, fonts[SMALL], muted, at(68, 29, 234, 18), DT_LEFT, line());
+    draw::text(c.dc, fonts[SMALL], muted, at(68, 29, 234, 18), DT_LEFT, if HOSTS.get() { line().split(',').next().unwrap_or_default() } else { line() });
     if page == Code {
         look.card(c, at(14, 98, 352, 72), px);
         if let Status::Code(Some(Pairing { code, who: Some(who) })) = now() {
@@ -1036,7 +1075,13 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             update(hwnd);
             keys::update(hwnd, paired());
         }
+        WM_TIMER if w == GUEST => guest_moves(hwnd),
         WM_TIMER => {
+            if !HOSTS.get() && welcomes(hwnd) && guest::welcome() {
+                guest::seen();
+                hosts(hwnd, true);
+                guest_moves(hwnd);
+            }
             if IsWindowVisible(hwnd) == 0 {
                 KillTimer(hwnd, 1);
             } else if PASSING.get().is_some_and(|p| p.elapsed() > PASSES) {
@@ -1059,6 +1104,9 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             let dc = BeginPaint(hwnd, &mut p);
             if BACK.with_borrow(|b| b.is_none()) {
                 render(hwnd);
+            }
+            if HOSTS.get() {
+                BACK.with_borrow(|b| b.as_ref().map(|b| paint_guest(hwnd, dc, &b.all)));
             }
             BACK.with_borrow(|b| b.as_ref().map(|b| BitBlt(dc, 0, 0, b.all.w, b.all.h, b.all.dc, 0, 0, SRCCOPY)));
             EndPaint(hwnd, &p);
@@ -1086,6 +1134,9 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_NCHITTEST => {
             let mut at = POINT { x: l as i16 as i32, y: (l >> 16) as i16 as i32 };
             ScreenToClient(hwnd, &mut at);
+            if guest_at(hwnd, at) {
+                return HTCLIENT as LRESULT;
+            }
             let (x, y) = mouse(hwnd, (at.y as LPARAM) << 16 | at.x as LPARAM & 0xffff);
             let listed = view(|v| {
                 let [left, top, w, h] = v.area();
@@ -1106,6 +1157,20 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_MOUSELEAVE => moved(hwnd, |v| v.on.take().is_some()),
         WM_LBUTTONUP if GetCapture() == hwnd => {
             ReleaseCapture();
+        }
+        WM_SETCURSOR if l as u32 & 0xffff == HTCLIENT => {
+            let mut at = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut at);
+            ScreenToClient(hwnd, &mut at);
+            if !guest_at(hwnd, at) {
+                return DefWindowProcW(hwnd, msg, w, l);
+            }
+            SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+            return 1;
+        }
+        WM_LBUTTONUP if guest_at(hwnd, POINT { x: l as i16 as i32, y: (l >> 16) as i16 as i32 }) => {
+            guest::pet();
+            guest_moves(hwnd);
         }
         WM_LBUTTONUP => {
             let y = mouse(hwnd, l).1;
@@ -1130,6 +1195,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         }
         WM_DESTROY => {
             KillTimer(hwnd, 1);
+            KillTimer(hwnd, GUEST);
             tray(hwnd, NIM_DELETE);
             PostQuitMessage(0);
         }
