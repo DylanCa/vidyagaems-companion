@@ -1,4 +1,5 @@
 // Rows of text for the window (tray.rs draws them), and those that say what a line of the log held.
+use crate::icons::{self, Glyph};
 use crate::lang::{thousands, tr};
 use crate::sent::{self, hours, Held, Line, Sent, What};
 use crate::steam::{self, Game, Steam};
@@ -6,15 +7,16 @@ use crate::{library, mine, win};
 use serde_json::Value;
 use std::collections::HashSet;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub enum Row {
     Head(String),
     /// On the left, on the right, and under them (may be empty)
     Fact(String, String, String),
     /// How many of how many, drawn
     Bar(u32, u32),
-    /// The same, and a click opens more. With a dot in front, or without
-    Link { dot: Option<Dot>, left: String, right: String, under: String, to: To },
+    /// The same, and a click opens more. With a small drawing in front, or without
+    Link { icon: Option<(Dot, &'static Glyph)>, left: String, right: String, under: String, to: To },
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Dot {
@@ -55,12 +57,16 @@ pub fn long(seconds: u64) -> String {
 /// What was sent, on Home
 pub fn log(s: &Sent) -> Vec<Row> {
     let row = |l: &Line| Link {
-        dot: Some(match l.what {
-            What::Playing(_) | What::Online => Dot::Green,
-            What::Stopped(_) => Dot::Grey,
-            What::Offline => Dot::Red,
-            What::Changed(_) | What::Achievements(_) | What::Friends(_) => Dot::Accent,
-            _ => Dot::Blue,
+        icon: Some(match l.what {
+            What::Playing(_) => (Dot::Green, &icons::PLAY),
+            What::Online => (Dot::Green, &icons::TICK),
+            What::Stopped(_) => (Dot::Grey, &icons::STOP),
+            What::Offline => (Dot::Red, &icons::CROSS),
+            What::Changed(_) | What::Achievements(_) => (Dot::Accent, &icons::TROPHY),
+            What::Friends(_) => (Dot::Accent, &icons::PEOPLE),
+            What::Facts(_) => (Dot::Blue, &icons::TAG),
+            What::Lists(_) => (Dot::Blue, &icons::LIST),
+            What::Playtime(..) | What::Sessions(..) => (Dot::Blue, &icons::CLOCK),
         }),
         left: if l.times > 1 { format!("{}  ×{}", s.say(&l.what), l.times) } else { s.say(&l.what) },
         right: l.at.clone(),
@@ -114,7 +120,7 @@ pub fn rows(l: &Line, s: &Sent) -> Vec<Row> {
             ]))
         }).collect(),
         (Held::Lists(all), _) => {
-            let what = Fact(tr!("Of each achievement").into(), String::new(), tr!("Its name, what it asks for, if it's hidden, and its picture's name. Not if you have it").into());
+            let what = Fact(tr!("Of each achievement").into(), String::new(), tr!("Name, goal, hidden or not, picture. Not if you have it").into());
             [what].into_iter().chain(all.iter().map(|(a, n)| fact(s.name(*a), mine::achievements(*n)))).collect()
         }
         (Held::Friends(all), _) => all.iter().map(|e| {
