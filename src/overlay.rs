@@ -297,7 +297,7 @@ pub unsafe fn sample(to: &draw::Canvas, scale: i32, gap: i32) {
     if let Some(p) = Picture::new(WIDTH, scale, to.h, back(false), |dc, _, px| paint(dc, &now, o, px).0) {
         on(&p, to.w - p.w - gap, gap);
     }
-    let unlock = Unlock { what: item("Hypersonic", ""), title: tr!("Achievement unlocked").into(), count: tr!("{0} of {1}", 37, 50) };
+    let unlock = Unlock { what: item("Fight Like Hell", ""), title: tr!("Achievement unlocked").into(), count: tr!("{0} of {1}", 37, 50) };
     if let Some(p) = Some(()).filter(|_| !o.small).and_then(|_| Picture::new(BIG_WIDTH, scale, to.h, back(false), |dc, _, px| paint_big(dc, &now, &unlock, None, px))) {
         on(&p, gap, to.h - p.h - gap);
     }

@@ -88,6 +88,7 @@ impl View {
     fn high(row: &Row) -> i32 {
         match row {
             Row::Head(_) => 32,
+            Row::Bar(..) => 14,
             Row::Fact(_, _, under) | Row::Link { under, .. } => if under.is_empty() { 30 } else { 46 },
         }
     }
@@ -182,6 +183,14 @@ impl View {
                 let (dot, left, right, under, opens) = match row {
                     Row::Head(s) => {
                         draw::text(c.dc, fonts[BUTTON], colour(look.accent), at(28, y + 6, wide, 24), DT_LEFT, s);
+                        y += high;
+                        continue;
+                    }
+                    Row::Bar(n, of) => {
+                        if px(y) > from && px(y + 7) < to {
+                            c.round(at(28, y, wide, 6), px(3) as f32, Fill { colour: look.text, top: 0.12, low: 0.12 });
+                            c.round(at(28, y, wide * *n as i32 / *of as i32, 6), px(3) as f32, Fill::solid(look.accent));
+                        }
                         y += high;
                         continue;
                     }

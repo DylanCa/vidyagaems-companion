@@ -205,6 +205,7 @@ impl Mine {
         let minutes = self.games.iter().find(|g| g.appid == app).map(|g| g.minutes);
         out.push(Row::Head(tr!("The game so far").into()));
         out.extend(progress.map(|(n, of)| fact(tr!("Achievements"), if n == of { tr!("All {0}, that's 100%!", of) } else { tr!("{0} of {1}", n, of) })));
+        out.extend(progress.map(|&(n, of)| Row::Bar(n.min(of) as u32, of as u32)));
         out.extend(minutes.map(|m| fact(tr!("Played in all"), hours(m))));
         out.extend(next.map(|n| Row::Fact(tr!("Next").into(), String::new(), n)));
         if out.last().is_some_and(|r| matches!(r, Row::Head(_))) {
@@ -244,7 +245,7 @@ mod tests {
         assert_eq!(rows, [
             fact("Played", "1.0 h"), fact("In the game", "50 min"), fact("In another window", "10 min"),
             Row::Head("Unlocked: 2".into()), fact("Early", time(1_700_001_000)), fact("Late", time(1_700_003_650)),
-            Row::Head("The game so far".into()), fact("Achievements", "3 of 5"), fact("Played in all", hours(90)), Row::Fact("Next".into(), String::new(), "Still Alive".into()),
+            Row::Head("The game so far".into()), fact("Achievements", "3 of 5"), Row::Bar(3, 5), fact("Played in all", hours(90)), Row::Fact("Next".into(), String::new(), "Still Alive".into()),
         ]);
         assert!(some().recap(9001, 5, 1_700_004_000).2.is_empty());
     }
