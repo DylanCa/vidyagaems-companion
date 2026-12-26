@@ -5,7 +5,7 @@
 use crate::vdf::{self, Node};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 // ---------- a game's facts ----------
@@ -180,9 +180,33 @@ fn base64(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The wide picture of a game, that Steam kept for its own library. Where it is changed over the years
+pub fn picture(root: &Path, app: u32) -> Option<PathBuf> {
+    let all = root.join("appcache").join("librarycache");
+    let own = all.join(app.to_string());
+    let deeper = std::fs::read_dir(&own).into_iter().flatten().flatten().map(|d| d.path()).filter(|d| d.is_dir());
+    let places: Vec<PathBuf> = std::iter::once(own.clone()).chain(deeper).collect();
+    ["library_hero.jpg", "library_header.jpg", "header.jpg"].iter().find_map(|name| {
+        places.iter().map(|p| p.join(name)).chain([all.join(format!("{app}_{name}"))]).find(|f| f.is_file())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_a_games_picture() {
+        let root = std::env::temp_dir().join(format!("vg-helper-art-{}", std::process::id()));
+        let all = root.join("appcache").join("librarycache");
+        std::fs::create_dir_all(all.join("1").join("ab12")).unwrap();
+        for f in ["1/header.jpg", "1/ab12/library_hero.jpg", "2_library_hero.jpg"] {
+            std::fs::write(all.join(f), "x").unwrap();
+        }
+        let found = [1, 2, 3].map(|app| picture(&root, app).map(|p| p.strip_prefix(&all).unwrap().to_string_lossy().replace('\\', "/")));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, [Some("1/ab12/library_hero.jpg".into()), Some("2_library_hero.jpg".into()), None]);
+    }
 
     #[test]
     fn reads_a_games_facts() {

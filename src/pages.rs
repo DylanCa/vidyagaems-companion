@@ -1,17 +1,17 @@
 // The pages of the window that show things: Home, and the lists that scroll, there and in what it opens. tray.rs has the window itself.
 use crate::lang::tr;
 use crate::details::{self, long, Dot, Row, To};
-use crate::draw::{self, colour, rect, Canvas, Fill};
+use crate::draw::{self, colour, rect, Canvas, Fill, Rgb};
 use crate::look::Look;
-use crate::{keep, mine, traffic};
+use crate::parts::{self, faint, framed, game, Fonts, Px, WHITE};
+use crate::{icons, keep, library, mine, traffic};
 use crate::sent::{self, Line};
-use crate::tray::{BOLD, BUTTON, SMALL, TEXT, TITLE_FONT};
+use crate::sessions::Spent;
+use crate::tray::{BOLD, BUTTON, CODE, HEIGHT, SMALL, TEXT, TITLE_FONT};
 use crate::win;
+use std::cell::RefCell;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
-
-type Fonts = [HFONT; 6];
-type Px<'a> = &'a dyn Fn(i32) -> i32;
 
 /// What a list shows
 #[derive(Clone)]
@@ -70,13 +70,20 @@ impl View {
         self.scroll(self.top);
     }
 
-    /// Where it is in the window
+    /// Where it is in the window: under what is drawn above it, over a button if there's one
     pub fn area(&self) -> [i32; 4] {
-        match self.of {
-            Of::Log => [14, 168, 352, 266],
-            Of::Session(..) if self.on_site().is_some() => [14, 58, 352, 412 + room()],
-            _ => [14, 58, 352, 458 + room()],
-        }
+        let top = match self.of {
+            Of::Log => 362, // four rows, none cut
+            Of::Session(..) => if self.spent().is_some() { 288 } else { 210 },
+            Of::DataUse => 154,
+            Of::Line(_) => 58,
+        };
+        let end = if matches!(self.of, Of::Log) || self.on_site().is_some() { HEIGHT - 58 } else { HEIGHT - 14 };
+        [14, top, 352, end - top]
+    }
+    fn spent(&self) -> Option<Spent> {
+        let Of::Session(app, start) = self.of else { return None };
+        mine::with(|m| m.lasted(app, start)).and_then(|l| l.1)
     }
     /// A recap's page on the site, when its session is sent there
     pub fn on_site(&self) -> Option<String> {
@@ -89,7 +96,7 @@ impl View {
         match row {
             Row::Head(_) => 32,
             Row::Bar(..) => 14,
-            Row::Fact(_, _, under) | Row::Link { under, .. } => if under.is_empty() { 30 } else { 46 },
+            Row::Fact(_, _, under) | Row::Link { under, .. } => if under.is_empty() { 34 } else { 48 },
         }
     }
     /// Everything, with some room above and below
@@ -163,8 +170,21 @@ impl View {
             draw::text(c.dc, fonts[BOLD], text, at(48, 9, 284, 20), DT_LEFT, &self.title);
             draw::text(c.dc, fonts[SMALL], muted, at(48, 29, 284, 18), DT_LEFT, &self.under);
         }
+        match self.of {
+            Of::Session(app, start) => session(c, look, px, fonts, app, start),
+            Of::DataUse => {
+                let t = traffic::said();
+                for (x, icon, what, n) in [(14, &icons::UP, tr!("Sent"), &t.sent), (195, &icons::DOWN, tr!("Received"), &t.got)] {
+                    look.card(c, at(x, 58, 171, 84), px);
+                    parts::tile(c, look, at(x + 14, 72, 56, 56), icon, look.accent);
+                    draw::text(c.dc, fonts[SMALL], muted, at(x + 82, 78, 84, 18), DT_LEFT, what);
+                    draw::text(c.dc, fonts[TITLE_FONT], text, at(x + 82, 97, 84, 24), DT_LEFT, n);
+                }
+            }
+            _ => {}
+        }
         let [x, y, w, h] = self.area();
-        look.card(c, at(x, y, w, h), px);
+        look.card(c, at(x, y, w, if matches!(self.of, Of::Log) || self.rows.is_empty() { h } else { self.all().min(h) }), px);
         if self.rows.is_empty() {
             let says = match self.of {
                 Of::Log => if keep::sends() { tr!("Nothing yet") } else { tr!("Sending is off in Settings, under Data") },
@@ -180,7 +200,7 @@ impl View {
         for (i, row) in self.rows.iter().enumerate() {
             let high = View::high(row);
             if px(y + high) > from && px(y) < to {
-                let (dot, left, right, under, opens) = match row {
+                let (icon, left, right, under, opens) = match row {
                     Row::Head(s) => {
                         draw::text(c.dc, fonts[BUTTON], colour(look.accent), at(28, y + 6, wide, 24), DT_LEFT, s);
                         y += high;
@@ -188,44 +208,40 @@ impl View {
                     }
                     Row::Bar(n, of) => {
                         if px(y) > from && px(y + 7) < to {
-                            c.round(at(28, y, wide, 6), px(3) as f32, Fill { colour: look.text, top: 0.12, low: 0.12 });
-                            c.round(at(28, y, wide * *n as i32 / *of as i32, 6), px(3) as f32, Fill::solid(look.accent));
+                            parts::bar(c, px, [28, y, wide], *n as f32 / *of as f32, faint(look.text, 0.12), Fill::solid(look.accent));
                         }
                         y += high;
                         continue;
                     }
                     Row::Fact(left, right, under) => (None, left, right, under, false),
-                    Row::Link { dot, left, right, under, .. } => (*dot, left, right, under, self.opens(i).is_some()),
+                    Row::Link { icon, left, right, under, .. } => (*icon, left, right, under, self.opens(i).is_some()),
                 };
                 if self.on == Some(i) && opens {
                     let r = at(20, y + 1, wide + 14, high - 2);
                     let r = RECT { top: r.top.max(from), bottom: r.bottom.min(to), ..r }; // shapes aren't cut off by Windows
                     c.round(r, px(look.ctl()) as f32, Fill { colour: look.text, top: 0.07, low: 0.07 });
-                } else if i > 0 && dot.is_none() && !matches!(self.rows[i - 1], Row::Head(_)) && self.on != Some(i - 1) && px(y) > from {
+                } else if i > 0 && icon.is_none() && !matches!(self.rows[i - 1], Row::Head(_)) && self.on != Some(i - 1) && px(y) > from {
                     c.round(rect(px(28), px(y), px(wide), px(1).max(1)), 0.0, Fill::solid(look.line));
                 }
                 let (top, line) = if under.is_empty() { (y, high) } else { (y + 4, 20) };
-                let (start, end) = (28 + if dot.is_some() { 16 } else { 0 }, 28 + wide - if opens { 14 } else { 0 });
+                let (start, end) = (28 + if icon.is_some() { 34 } else { 0 }, 28 + wide - if opens { 14 } else { 0 });
                 let whole = at(start, top, end - start, line);
                 let taken = if right.is_empty() { 0 } else { (draw::width(c.dc, fonts[TEXT], right) + px(10)).min(px(wide * 2 / 3)) };
                 draw::text(c.dc, fonts[TEXT], text, RECT { right: whole.right - taken, ..whole }, DT_LEFT, left);
-                draw::text(c.dc, fonts[if dot.is_some() { SMALL } else { TEXT }], muted, RECT { left: whole.right - taken, ..whole }, DT_RIGHT, right);
+                draw::text(c.dc, fonts[if icon.is_some() { SMALL } else { TEXT }], muted, RECT { left: whole.right - taken, ..whole }, DT_RIGHT, right);
                 draw::text(c.dc, fonts[SMALL], muted, at(start, y + 23, end - start, 18), DT_LEFT, under);
-                let middle = px(y) + px(high) / 2;
-                if middle - px(4) > from && middle + px(4) < to {
-                    if let Some(d) = dot {
-                        let ink = match d {
-                            Dot::Green => look.green(),
-                            Dot::Blue => look.blue(),
-                            Dot::Accent => look.accent,
-                            Dot::Grey => look.muted,
-                            Dot::Red => look.red(),
-                        };
-                        c.round(rect(px(28), middle - px(7) / 2, px(7), px(7)), px(4) as f32, Fill::solid(ink));
-                    }
-                    if opens {
-                        arrow(c, look, px, px(28 + wide - 3), middle);
-                    }
+                if let Some((dot, glyph)) = icon {
+                    let ink = match dot {
+                        Dot::Green => look.green(),
+                        Dot::Blue => look.blue(),
+                        Dot::Accent => look.accent,
+                        Dot::Grey => look.muted,
+                        Dot::Red => look.red(),
+                    };
+                    parts::tile(c, look, at(28, y + (high - 24) / 2, 24, 24), glyph, ink);
+                }
+                if opens {
+                    arrow(c, look, px, px(28 + wide - 3), px(y) + px(high) / 2);
                 }
             }
             y += high;
@@ -246,19 +262,55 @@ unsafe fn arrow(c: &mut Canvas, look: &Look, px: Px, x: i32, y: i32) {
     BitBlt(c.dc, x - side / 2, y - side / 2, side, side, small.dc, 0, 0, SRCCOPY);
 }
 
+// ---------- a game ----------
+const HERO: [i32; 4] = [14, 58, 352, 142];
+/// The game's picture as Steam kept it, else any game's, darker where the words are. Kept, as it takes the longest to draw
+unsafe fn hero(c: &mut Canvas, look: &Look, px: Px, app: Option<u32>, with: impl FnOnce(&mut Canvas)) {
+    thread_local!(static KEPT: RefCell<Option<(Option<u32>, Canvas)>> = const { RefCell::new(None) });
+    framed(c, look, px, HERO, |s| {
+        let all = rect(0, 0, s.w, s.h);
+        let kept = KEPT.take().filter(|k| k.0 == app && (k.1.w, k.1.h) == (s.w, s.h)).map(|k| k.1).or_else(|| {
+            let mut new = Canvas::new(s.w, s.h)?;
+            let file = app.and_then(|a| library::picture(&win::steam_registry().path, a));
+            if !file.is_some_and(|f| draw::drawn(&new, &f)) {
+                game(&mut new);
+            }
+            new.round(all, 0.0, Fill { colour: [0x0b, 0x0d, 0x12], top: 0.0, low: 0.82 });
+            Some(new)
+        });
+        let Some(kept) = kept else { return };
+        BitBlt(s.dc, 0, 0, s.w, s.h, kept.dc, 0, 0, SRCCOPY);
+        KEPT.set(Some((app, kept)));
+        with(s);
+    });
+}
+const PALE: Rgb = [0xc4, 0xc9, 0xd2];
+
+/// Over a session's list: how long, and where that time went
+unsafe fn session(c: &mut Canvas, look: &Look, px: Px, fonts: Fonts, app: u32, start: u64) {
+    let Some((all, spent)) = mine::with(|m| m.lasted(app, start)) else { return hero(c, look, px, Some(app), |_| {}) };
+    let going = mine::with(|m| m.playing.as_ref().is_some_and(|p| p.app == app && p.start.abs_diff(start) < 120));
+    hero(c, look, px, Some(app), |s| {
+        let at = |y, h| rect(px(14), px(y), px(324), px(h));
+        draw::text(s.dc, fonts[SMALL], colour(PALE), at(80, 18), DT_LEFT, if going { tr!("Played so far") } else { tr!("Played") });
+        draw::text(s.dc, fonts[CODE], colour(WHITE), at(97, 34), DT_LEFT, &long(all));
+    });
+    let Some(spent) = spent else { return };
+    let some = [(tr!("In the game"), spent.front, look.green()), (tr!("Elsewhere"), spent.back, look.blue()), (tr!("Away"), spent.away, look.muted)];
+    for (i, (what, n, ink)) in some.into_iter().enumerate() {
+        parts::says(c, look, px, fonts, [14 + i as i32 * 119, 210, 114, 68], ink, n > 0, what, &long(n));
+    }
+}
+
 // ---------- Home ----------
 /// Its cards that open something: where they are
-pub const LATEST: [i32; 4] = [14, 58, 352, 72];
-pub const DATA_USE: [i32; 4] = [14, 444, 352, 72];
-/// The window is this much higher for that last one
-pub fn room() -> i32 {
-    if traffic::shown() { DATA_USE[3] + 10 } else { 0 }
-}
+pub const LATEST: [i32; 4] = HERO;
+pub const DATA_USE: [i32; 4] = [196, 332, 170, 26];
 
 /// For screen readers, in the order above
 pub fn home_says() -> [String; 2] {
     let t = traffic::said();
-    let data = tr!("Data use: {0} sent and {1} received, {2} today", t.sent, t.got, t.today);
+    let data = tr!("Data use: {0} sent and {1} received", t.sent, t.got);
     mine::with(|m| {
         let latest = m.latest().map_or(tr!("No sessions yet").into(), |s| tr!("{0}: {1}", if m.playing.is_some() { tr!("Now playing") } else { tr!("Last session") }, sent::with(|n| n.name(s.app))));
         [latest, data]
@@ -267,63 +319,50 @@ pub fn home_says() -> [String; 2] {
 
 pub unsafe fn home(c: &mut Canvas, look: &Look, px: Px, fonts: Fonts) {
     let at = |x, y, w, h| rect(px(x), px(y), px(w), px(h));
-    let [text, muted] = [look.text, look.muted].map(colour);
-    let bar = |c: &mut Canvas, r: RECT, ink| c.round(r, px(3) as f32, Fill::solid(ink));
     let now = win::now();
-    mine::with(|m| {
-        let [x, y, w, h] = LATEST;
-        look.card(c, at(x, y, w, h), px);
-        let (what, name, time) = match m.latest() {
-            Some(s) => {
-                let what = if m.playing.is_some() { tr!("Now playing").into() } else { tr!("Last session · {0}, {1}", mine::day(s.start, now), win::date(s.start).1) };
-                (what, sent::with(|n| n.name(s.app)), long(s.end - s.start))
-            }
-            None => (tr!("Last session").into(), if m.ready { tr!("None on this PC yet") } else { tr!("Reading Steam's files…") }.into(), String::new()),
+    let (last, playing, ready, week) = mine::with(|m| (m.latest().map(|s| (s.app, s.start, s.end - s.start, m.progress.get(&s.app).copied().filter(|p| p.1 > 0))), m.playing.is_some(), m.ready, m.week(now)));
+    hero(c, look, px, last.map(|l| l.0), |s| {
+        let at = |x, y, w, h| rect(px(x), px(y), px(w), px(h));
+        let Some((app, start, time, progress)) = last else {
+            draw::text(s.dc, fonts[TITLE_FONT], colour(WHITE), at(14, 104, 324, 24), DT_LEFT, if ready { tr!("No sessions yet") } else { tr!("Reading Steam's files…") });
+            return;
         };
-        draw::text(c.dc, fonts[SMALL], muted, at(x + 14, y + 8, 304, 17), DT_LEFT, &what);
-        let progress = m.latest().and_then(|s| m.progress.get(&s.app)).filter(|p| p.1 > 0);
-        draw::text(c.dc, fonts[BOLD], text, at(x + 14, y + 26, 220, 20), DT_LEFT, &name);
-        draw::text(c.dc, fonts[TEXT], muted, at(x + 238, y + 26, 100, 20), DT_RIGHT, &time);
-        if let Some((n, of)) = progress {
-            draw::text(c.dc, fonts[SMALL], muted, at(x + 238, y + 46, 100, 17), DT_RIGHT, &tr!("{0} of {1}", n, of));
-            bar(c, at(x + 14, y + 52, 244, 6), look.track);
-            bar(c, at(x + 14, y + 52, (244 * n.min(of) / of) as i32, 6), look.accent);
+        let up = if progress.is_some() { 14 } else { 0 };
+        if playing {
+            s.round(at(14, 87 - up, 8, 8), px(4) as f32, Fill::solid([0x5c, 0xc9, 0x78]));
         }
-        if m.latest().is_some() {
-            arrow(c, look, px, px(x + w - 17), px(y + 17));
+        let what = if playing { tr!("Now playing").into() } else { tr!("Last session · {0}, {1}", mine::day(start, now), win::date(start).1) };
+        draw::text(s.dc, fonts[SMALL], colour(PALE), at(if playing { 28 } else { 14 }, 82 - up, 310, 18), DT_LEFT, &what);
+        draw::text(s.dc, fonts[TITLE_FONT], colour(WHITE), at(14, 101 - up, 250, 24), DT_LEFT, &sent::with(|n| n.name(app)));
+        draw::text(s.dc, fonts[BOLD], colour(WHITE), at(238, 101 - up, 100, 24), DT_RIGHT, &long(time));
+        if let Some((n, of)) = progress {
+            let ink = if look.light { look.accent.map(|c| c / 2 + 128) } else { look.accent }; // the one of a light page is too dark here
+            parts::bar(s, px, [14, 122, 262], n as f32 / of as f32, faint(WHITE, 0.24), Fill::solid(ink));
+            draw::text(s.dc, fonts[SMALL], colour(PALE), at(268, 115, 70, 18), DT_RIGHT, &format!("{n} / {of}"));
         }
     });
-    draw::text(c.dc, fonts[TITLE_FONT], text, at(18, 140, 330, 22), DT_LEFT, tr!("Sent to the site"));
+    // The week, as the setup shows what is sent
+    let (played, got) = week.iter().fold((0, 0), |a, d| (a.0 + d.0, a.1 + d.1));
+    let shares = |of: fn(&(u64, usize)) -> f32| {
+        let most = week.iter().map(of).fold(1.0, f32::max);
+        std::array::from_fn(|i| of(&week[i]) / most)
+    };
+    for (x, ink, what, says, days) in [(14, look.green(), tr!("Last 7 days"), long(played), shares(|d| d.0 as f32)), (195, look.accent, tr!("Achievements"), format!("+{got}"), shares(|d| d.1 as f32))] {
+        parts::says(c, look, px, fonts, [x, 210, 171, 112], ink, true, what, &says);
+        parts::week(c, look, px, [x + 14, 278, 143, 32], days, 1.0);
+    }
+    draw::text(c.dc, fonts[BOLD], colour(look.text), at(18, 334, 176, 22), DT_LEFT, tr!("Sent to the site"));
     if !traffic::shown() {
         return;
     }
-    let ([x, y, w, h], t) = (DATA_USE, traffic::said());
-    look.card(c, at(x, y, w, h), px);
-    draw::text(c.dc, fonts[SMALL], muted, at(x + 14, y + 8, 304, 17), DT_LEFT, &if t.since.is_empty() { tr!("Data use").into() } else { tr!("Data use · since {0}", t.since) });
-    arrow(c, look, px, px(x + w - 17), px(y + 17));
-    // Up and down in one place, then three more. Each as wide as it needs, the room that's left between them
-    let said = [("", &t.sent), (tr!("In all"), &t.got), (tr!("Today"), &t.today), (tr!("Average"), &t.pace), (tr!("Response"), &t.answer)];
-    let wide = said.map(|(_, v)| draw::width(c.dc, fonts[BUTTON], v) + px(2));
-    let both = [px(14) + wide[0], px(8) + px(14) + wide[1]];
-    let names = said.map(|(name, _)| draw::width(c.dc, fonts[SMALL], name) + px(2));
-    let columns = [both[0] + both[1], wide[2].max(names[2]), wide[3].max(names[3]), wide[4].max(names[4])];
-    let gap = ((px(w - 28) - columns.iter().sum::<i32>()) / 3).clamp(px(4), px(24));
-    let mut left = px(x + 14);
-    for (to, start, i) in [(-1.0, left, 0), (1.0, left + both[0] + px(8), 1)] {
-        let side = px(12);
-        if let Some(mut small) = c.part(rect(start, px(y + 30), side, side)) {
-            small.arrow([side as f32 / 2.0; 2], px(4) as f32, px(15) as f32 / 10.0, [0.0, to], look.accent);
-            BitBlt(c.dc, start, px(y + 30), side, side, small.dc, 0, 0, SRCCOPY);
-        }
-        draw::text(c.dc, fonts[BUTTON], text, rect(start + px(14), px(y + 26), wide[i], px(20)), DT_LEFT, said[i].1);
-    }
-    for (i, column) in columns.into_iter().enumerate() {
-        let (name, v) = said[i + 1];
-        if i > 0 {
-            draw::text(c.dc, fonts[BUTTON], text, rect(left, px(y + 26), column, px(20)), DT_LEFT, v);
-        }
-        draw::text(c.dc, fonts[SMALL], muted, rect(left, px(y + 46), column, px(17)), DT_LEFT, name);
-        left += column + gap;
+    let ([x, y, w, _], t) = (DATA_USE, traffic::said());
+    arrow(c, look, px, px(x + w - 10), px(y + 13));
+    let mut right = px(x + w - 22);
+    for (icon, n) in [(&icons::DOWN, &t.got), (&icons::UP, &t.sent)] {
+        let wide = draw::width(c.dc, fonts[SMALL], n) + px(2);
+        draw::text(c.dc, fonts[SMALL], colour(look.muted), rect(right - wide, px(y + 4), wide, px(18)), DT_RIGHT, n);
+        parts::icon(c, rect(right - wide - px(20), px(y + 3), px(20), px(20)), icon, look.accent);
+        right -= wide + px(26);
     }
 }
 
@@ -334,12 +373,12 @@ mod tests {
     #[test]
     fn goes_through_a_list() {
         let mut v = View::new(Of::Session(1, 1));
-        let link = |to| Row::Link { dot: None, left: "a".into(), right: String::new(), under: String::new(), to };
+        let link = |to| Row::Link { icon: None, left: "a".into(), right: String::new(), under: String::new(), to };
         v.rows = vec![Row::Head("x".into()), link(To::Line(5)), link(To::Nowhere)];
         v.rows.extend((0..40).map(|_| details::fact("a", "b")));
         v.rows.push(link(To::Line(7)));
         let top = v.area()[1];
-        assert_eq!((v.row_at(top + 10), v.row_at(top + 40), v.row_at(top + 75), v.row_at(5)), (None, Some(1), None, None));
+        assert_eq!((v.row_at(top + 10), v.row_at(top + 44), v.row_at(top + 80), v.row_at(5)), (None, Some(1), None, None));
         assert!(v.bar().is_some() && v.step(true) && v.step(true) && !v.step(true));
         assert!(v.opens(v.on.unwrap()) == Some(To::Line(7)) && v.top > 700);
         assert_eq!(v.row_at(top + v.area()[3] - 20), v.on);
