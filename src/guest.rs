@@ -1,6 +1,6 @@
-// Now and then a small drawing the site sends sits on the first card of the window: { t: "guest", id, name, wait, colors, frames, play, pressed }.
+// Now and then a small drawing the site sends walks on the two buttons of the window: { t: "guest", id, name, wait, colors, frames, play, pressed }.
 // frames: drawings, a letter of `colors` for each dot. play and pressed: steps [frame, ms, x, y, back], from where it was to x (0 to 100, null: it stays)
-// and y (dots above the card, less than 0: behind it). `wait`: for how many seconds it waits for the window to open. Nothing runs while it's closed.
+// and y (dots above the buttons, less than 0: behind them). `wait`: for how many seconds it waits for the window to open. Nothing runs while it's closed.
 use crate::{draw, look, visit};
 use draw::{Canvas, Rgb};
 use serde_json::{Value, json};
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::RECT;
 
 /// Where it can be, before the screen's scale: it stands on the lower edge
-pub const AREA: [i32; 4] = [196, 6, 108, 52];
+pub const AREA: [i32; 4] = [22, 468, 336, 52];
 const TICK: u64 = 40;
 const AGAIN: Duration = Duration::from_secs(3);
 
