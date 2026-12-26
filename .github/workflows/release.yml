@@ -61,7 +61,8 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1); v="v$version"
           bash installer/sign.sh "$version" "Vidyagaems-Helper-$version-Setup.exe" > update.txt
-          gh release create "$v" Vidyagaems-Helper-*-Setup.exe* update.txt --target "$GITHUB_SHA" --title "$v" --notes "$(git log -1 --format=%s)"
+          cp "Vidyagaems-Helper-$version-Setup.exe" Vidyagaems-Helper-Setup.exe # a name that stays, for the site's Download button
+          gh release create "$v" Vidyagaems-Helper-*-Setup.exe* Vidyagaems-Helper-Setup.exe update.txt --target "$GITHUB_SHA" --title "$v" --notes "$(git log -1 --format=%s)"
       - name: Put dev back on main, unless it has newer work
         run: |
           if git diff --quiet origin/main origin/dev; then git push --force-with-lease=dev:"$(git rev-parse origin/dev)" origin origin/main:refs/heads/dev

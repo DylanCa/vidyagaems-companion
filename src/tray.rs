@@ -1169,7 +1169,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             return 1;
         }
         WM_LBUTTONUP if guest_at(hwnd, POINT { x: l as i16 as i32, y: (l >> 16) as i16 as i32 }) => {
-            guest::pet();
+            guest::press();
             guest_moves(hwnd);
         }
         WM_LBUTTONUP => {

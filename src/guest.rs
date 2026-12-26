@@ -1,5 +1,5 @@
-// Now and then someone the site sends sits on the first card of the window: { t: "guest", id, name, wait, colors, frames, play, petted }.
-// frames: drawings, a letter of `colors` for each dot. play and petted: steps [frame, ms, x, y, back], from where it was to x (0 to 100, null: it stays)
+// Now and then a small drawing the site sends sits on the first card of the window: { t: "guest", id, name, wait, colors, frames, play, pressed }.
+// frames: drawings, a letter of `colors` for each dot. play and pressed: steps [frame, ms, x, y, back], from where it was to x (0 to 100, null: it stays)
 // and y (dots above the card, less than 0: behind it). `wait`: for how many seconds it waits for the window to open. Nothing runs while it's closed.
 use crate::{draw, look, visit};
 use draw::{Canvas, Rgb};
@@ -52,7 +52,7 @@ pub struct Guest {
     until: Instant,
     frames: Vec<Frame>,
     play: Vec<Step>,
-    petted: Vec<Step>,
+    pressed: Vec<Step>,
     /// Which step, since when, and where it was before. None: nobody saw it yet
     at: Option<(usize, Instant)>,
     from: [f32; 2],
@@ -66,11 +66,11 @@ impl Guest {
         let from = [play[0].x.unwrap_or(0.0), play[0].y];
         let short = |k: &str| m[k].as_str().filter(|s| s.chars().count() <= 20).map(String::from);
         let until = now + Duration::from_secs(m["wait"].as_u64()?.min(86_400));
-        Some(Guest { id: short("id")?, name: short("name")?, until, petted: steps(&m["petted"], frames.len())?, frames, play, at: None, from, loved: None, told: None })
+        Some(Guest { id: short("id")?, name: short("name")?, until, pressed: steps(&m["pressed"], frames.len())?, frames, play, at: None, from, loved: None, told: None })
     }
     fn step(&self) -> &Step {
         match self.loved {
-            Some(i) => &self.petted[i],
+            Some(i) => &self.pressed[i],
             None => &self.play[self.at.map_or(0, |a| a.0)],
         }
     }
@@ -91,7 +91,7 @@ impl Guest {
         }
         self.from = self.spot(now);
         let next = match self.loved {
-            Some(n) if n + 1 < self.petted.len() => {
+            Some(n) if n + 1 < self.pressed.len() => {
                 self.loved = Some(n + 1);
                 i
             }
@@ -111,7 +111,7 @@ impl Guest {
         }
     }
     /// True: the site hears of it
-    fn pet(&mut self, now: Instant) -> bool {
+    fn press(&mut self, now: Instant) -> bool {
         self.from = self.spot(now);
         self.loved = Some(0);
         self.back(now);
@@ -135,7 +135,7 @@ fn with<T>(f: impl FnOnce(&mut Option<Guest>) -> T) -> T {
     f(&mut GUEST.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// For the connection's thread: who comes, and who was petted
+/// For the connection's thread: who comes, and who was pressed
 pub fn hear(m: &Value) {
     let now = Instant::now();
     if let Some(new) = Guest::from(m, now) {
@@ -143,7 +143,7 @@ pub fn hear(m: &Value) {
     }
 }
 pub fn said() -> Option<Value> {
-    SAID.lock().unwrap_or_else(|e| e.into_inner()).take().map(|id| json!({ "t": "petted", "id": id }))
+    SAID.lock().unwrap_or_else(|e| e.into_inner()).take().map(|id| json!({ "t": "pressed", "id": id }))
 }
 
 /// The window opened
@@ -179,14 +179,14 @@ pub fn is_at(x: i32, y: i32, area: [i32; 2], dpi: i32) -> bool {
         (r.left..r.right).contains(&x) && (r.top.max(0)..r.bottom.min(area[1])).contains(&y)
     }))
 }
-pub fn pet() {
+pub fn press() {
     with(|g| {
-        if let Some(g) = g.as_mut().filter(|g| g.at.is_some()).and_then(|g| g.pet(Instant::now()).then_some(g)) {
+        if let Some(g) = g.as_mut().filter(|g| g.at.is_some()).and_then(|g| g.press(Instant::now()).then_some(g)) {
             *SAID.lock().unwrap_or_else(|e| e.into_inner()) = Some(g.id.clone());
         }
     });
 }
-/// Draws it on what's there. Petted: with its name beside it
+/// Draws it on what's there. Pressed: with its name beside it
 pub fn paint(c: &mut Canvas, dpi: i32, name: impl FnOnce(&mut Canvas, &str, RECT, bool)) {
     with(|g| {
         let Some(g) = g.as_ref().filter(|g| g.at.is_some()) else { return };
@@ -210,7 +210,7 @@ pub fn paint(c: &mut Canvas, dpi: i32, name: impl FnOnce(&mut Canvas, &str, RECT
         }
     });
 }
-/// Someone with Windows' animations off sees nobody move about
+/// Someone who has Windows' animations off sees nobody move about
 pub fn welcome() -> bool {
     with(|g| g.is_some()) && unsafe { visit::moves() }
 }
@@ -221,7 +221,7 @@ mod tests {
 
     fn some() -> Value {
         json!({ "id": "a", "name": "Ann", "wait": 60, "colors": { "a": "#ff8000" }, "frames": [["a.", "aa"], ["aaa"]],
-            "play": [[0, 1000, 50, -2, false], [0, 1000, 50, 0, false], [1, 2000, 100, 0, true]], "petted": [[1, 500, null, 0, false]] })
+            "play": [[0, 1000, 50, -2, false], [0, 1000, 50, 0, false], [1, 2000, 100, 0, true]], "pressed": [[1, 500, null, 0, false]] })
     }
     fn after(ms: u64, t: Instant) -> Instant {
         t + Duration::from_millis(ms)
@@ -231,7 +231,7 @@ mod tests {
     fn takes_only_what_it_can_draw() {
         let now = Instant::now();
         assert!(Guest::from(&some(), now).is_some());
-        for (k, bad) in [("frames", json!([["a.", "a"]])), ("frames", json!([["é"]])), ("frames", json!("x")), ("play", json!([])), ("play", json!([[2, 100, 0, 0, false]])), ("play", json!([[0, "x", 0, 0]])), ("petted", json!(null)), ("wait", json!("long")), ("id", json!(3)), ("name", json!("x".repeat(99)))] {
+        for (k, bad) in [("frames", json!([["a.", "a"]])), ("frames", json!([["é"]])), ("frames", json!("x")), ("play", json!([])), ("play", json!([[2, 100, 0, 0, false]])), ("play", json!([[0, "x", 0, 0]])), ("pressed", json!(null)), ("wait", json!("long")), ("id", json!(3)), ("name", json!("x".repeat(99)))] {
             let mut m = some();
             m[k] = bad;
             assert!(Guest::from(&m, now).is_none(), "{k}");
@@ -253,14 +253,14 @@ mod tests {
     }
 
     #[test]
-    fn petted_where_it_is_then_goes_on() {
+    fn pressed_where_it_is_then_goes_on() {
         let t = Instant::now();
         let mut g = Guest::from(&some(), t).unwrap();
         g.goes_on(t);
         g.goes_on(after(1000, t));
         g.goes_on(after(2000, t));
-        assert!(g.pet(after(3000, t)));
-        assert!(!g.pet(after(3100, t)), "pressing fast is once");
+        assert!(g.press(after(3000, t)));
+        assert!(!g.press(after(3100, t)), "pressing fast is once");
         assert_eq!((g.spot(after(3200, t)), g.step().frame), ([75.0, 0.0], 1));
         g.goes_on(after(3600, t));
         assert!(g.loved.is_none() && g.at.unwrap().0 == 2);

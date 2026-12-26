@@ -448,8 +448,8 @@ fn with_key(ws: &mut Socket, asks: &Receiver<Ask>, show: &impl Fn(Status)) -> En
                 return End::Lost;
             }
         }
-        if let Some(petted) = guest::said().filter(|_| mine.is_some()) {
-            if say(ws, petted).is_err() {
+        if let Some(pressed) = guest::said().filter(|_| mine.is_some()) {
+            if say(ws, pressed).is_err() {
                 return End::Lost;
             }
         }
