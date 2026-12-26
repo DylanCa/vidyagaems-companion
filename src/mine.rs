@@ -13,6 +13,8 @@ use std::time::{Duration, SystemTime};
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// Seconds. Shorter sessions get no recap
 const RECAP_MIN: u64 = 600;
+/// The site leaves out sessions shorter than this
+const ON_SITE_MIN: u64 = 300;
 /// An unlock this long before or after a session is still of it
 const NEAR: u64 = 60;
 const DAY: u64 = 86400;
@@ -177,6 +179,11 @@ impl Mine {
         self.playing.as_ref().or(self.sessions.first())
     }
 
+    /// Where the site has it. Not while it's going on, and it keeps none that short
+    pub fn on_site(&self, app: u32, start: u64) -> Option<String> {
+        let s = self.find(app, start).filter(|s| self.playing.as_ref() != Some(s) && s.end >= s.start + ON_SITE_MIN)?;
+        Some(format!("/sessions?u={}&recap={app}&day={}", keep::me()?, win::day(s.start)))
+    }
     /// A session's title, when it was, and all of it
     pub fn recap(&self, app: u32, start: u64, now: u64) -> (String, String, Vec<Row>) {
         let Some(s) = self.find(app, start) else { return (name(app), String::new(), vec![]) };
@@ -198,6 +205,7 @@ impl Mine {
         let minutes = self.games.iter().find(|g| g.appid == app).map(|g| g.minutes);
         out.push(Row::Head(tr!("The game so far").into()));
         out.extend(progress.map(|(n, of)| fact(tr!("Achievements"), if n == of { tr!("All {0}, that's 100%!", of) } else { tr!("{0} of {1}", n, of) })));
+        out.extend(progress.map(|&(n, of)| Row::Bar(n.min(of) as u32, of as u32)));
         out.extend(minutes.map(|m| fact(tr!("Played in all"), hours(m))));
         out.extend(next.map(|n| Row::Fact(tr!("Next").into(), String::new(), n)));
         if out.last().is_some_and(|r| matches!(r, Row::Head(_))) {
@@ -237,7 +245,7 @@ mod tests {
         assert_eq!(rows, [
             fact("Played", "1.0 h"), fact("In the game", "50 min"), fact("In another window", "10 min"),
             Row::Head("Unlocked: 2".into()), fact("Early", time(1_700_001_000)), fact("Late", time(1_700_003_650)),
-            Row::Head("The game so far".into()), fact("Achievements", "3 of 5"), fact("Played in all", hours(90)), Row::Fact("Next".into(), String::new(), "Still Alive".into()),
+            Row::Head("The game so far".into()), fact("Achievements", "3 of 5"), Row::Bar(3, 5), fact("Played in all", hours(90)), Row::Fact("Next".into(), String::new(), "Still Alive".into()),
         ]);
         assert!(some().recap(9001, 5, 1_700_004_000).2.is_empty());
     }

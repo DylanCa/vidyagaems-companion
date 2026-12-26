@@ -11,6 +11,8 @@ pub enum Row {
     Head(String),
     /// On the left, on the right, and under them (may be empty)
     Fact(String, String, String),
+    /// How many of how many, drawn
+    Bar(u32, u32),
     /// The same, and a click opens more. With a dot in front, or without
     Link { dot: Option<Dot>, left: String, right: String, under: String, to: To },
 }
