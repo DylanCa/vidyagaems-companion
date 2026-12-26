@@ -469,7 +469,7 @@ pub fn visible(hwnd: isize) -> bool {
     unsafe { IsWindowVisible(hwnd as HWND) != 0 && IsIconic(hwnd as HWND) == 0 }
 }
 
-/// Someone is on the window's first card (guest.rs): only while that page shows, beside the first word of line()
+/// Someone walks on the two buttons (guest.rs), in front of the log: only while that page shows
 const GUEST: usize = 2;
 fn welcomes(hwnd: HWND) -> bool {
     visible(hwnd as isize) && page() == Home && matches!(now(), Status::Sending | Status::Idle)
@@ -500,9 +500,14 @@ unsafe fn guest_moves(hwnd: HWND) {
     InvalidateRect(hwnd, &guest_area(hwnd), 0);
 }
 unsafe fn paint_guest(hwnd: HWND, dc: HDC, all: &Canvas) {
-    let (r, look, font) = (guest_area(hwnd), look::now(), fonts()[SMALL]);
+    let (r, look, font, px) = (guest_area(hwnd), look::now(), fonts()[SMALL], scale(hwnd));
     let Some(mut c) = all.part(r) else { return };
-    guest::paint(&mut c, scale(hwnd)(96), |c, name, room, left| draw::text(c.dc, font, colour(look.text), room, if left { DT_RIGHT } else { DT_LEFT }, name));
+    guest::paint(&mut c, px(96), |c, name, room, left| {
+        let (wide, high) = (draw::width(c.dc, font, name) + px(16), px(20));
+        let tag = rect(if left { room.right - wide } else { room.left }, (room.top + room.bottom - high) / 2, wide, high);
+        c.round(tag, px(10) as f32, Fill::solid(look.text)); // the log is behind it
+        draw::text(c.dc, font, colour(look.bg), tag, DT_CENTER, name);
+    });
     BitBlt(dc, r.left, r.top, c.w, c.h, c.dc, 0, 0, SRCCOPY);
     ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
 }
